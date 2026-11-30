@@ -31,6 +31,53 @@ class PreparationAdmissionTests(unittest.TestCase):
             nvidia_package=deploy.PRODUCTION_NVIDIA, password_secret_file=None)
         self.controller.docker = mock.Mock(side_effect=AssertionError('Unexpected Docker operation'))
 
+    def test_live_deploy_checks_prospective_trust_against_connected_proxy(self):
+        connected = {'fqdn': 'axonos-proxy-oke.netbird.selfhosted', 'status': 'Connected',
+                     'netbirdIp': '192.0.2.7'}
+        retired = dict(connected, fqdn='axonos-proxy-oke-1.netbird.selfhosted',
+                       status='Disconnected', netbirdIp='192.0.2.8')
+        env = {'X_CAPI_TRUSTED_PROXY_HOPS': '1', 'X_CAPI_TRUSTED_PROXY_CIDRS': '192.0.2.7/32'}
+        config = {'services': {'axonos': {'environment': env}}}
+        self.controller.compose_run = mock.Mock(return_value=json.dumps(config))
+        self.controller.secret_snapshot = mock.Mock(return_value={})
+        self.controller.docker = mock.Mock(return_value=json.dumps({'peers': {'details': [retired, connected]}}))
+        with mock.patch.object(deploy.checks, 'check_axonai_socket_directory'), \
+                mock.patch.object(deploy.checks, 'config_check'), \
+                mock.patch.object(deploy.resources, 'validate_shared'):
+            for mode in ('off', 'dry_run'):
+                self.controller.mode = mode
+                self.controller.load_config()
+            self.controller.docker.assert_not_called()
+            self.controller.mode = 'live'
+            self.assertEqual(self.controller.load_config()[0], config)
+            self.controller.docker.assert_called_once_with(
+                'exec', 'netbird-client', 'netbird', 'status', '--json',
+                capture=True, label='Read-only NetBird app proxy status')
+            env['X_CAPI_TRUSTED_PROXY_CIDRS'] = '192.0.2.8/32'
+            self.controller.compose_run.return_value = json.dumps(config)
+            with self.assertRaisesRegex(deploy.Refusal, 'connected NetBird app proxy /32'):
+                self.controller.load_config()
+
+    def test_proxy_preflight_refuses_ambiguous_or_unverifiable_trust_without_addresses(self):
+        peer = {'fqdn': 'axonos-proxy-oke.netbird.selfhosted', 'status': 'Connected',
+                'netbirdIp': '192.0.2.7'}
+        exact = '192.0.2.7/32'
+        for cidr, hops, peers in [
+            ('192.0.2.0/24', '1', [peer]), ('192.0.2.7', '1', [peer]),
+            (exact + ',192.0.2.8/32', '1', [peer]), (exact, '2', [peer]),
+            (exact, '1', []), (exact, '1', [peer, peer]),
+            (exact, '1', [dict(peer, status='Disconnected')]),
+            (exact, '1', [dict(peer, fqdn='axonos-proxy-oke.example.invalid')]),
+            (exact, '1', [dict(peer, netbirdIp='unparseable')]),
+            ('127.0.0.1/32', '1', [dict(peer, netbirdIp='127.0.0.1')]),
+        ]:
+            with self.subTest(cidr=cidr, hops=hops, peers=peers):
+                env = {'X_CAPI_TRUSTED_PROXY_HOPS': hops, 'X_CAPI_TRUSTED_PROXY_CIDRS': cidr}
+                with self.assertRaises(deploy.Refusal) as error:
+                    deploy.checks.check_live_proxy_trust(env, json.dumps({'peers': {'details': peers}}))
+                self.assertNotIn('192.0.2.', str(error.exception))
+                self.assertNotIn('127.0.0.1', str(error.exception))
+
     def test_both_credential_layers_require_buildkit_secret_and_nonce(self):
         dockerfile = (ROOT / 'Dockerfile').read_text()
         self.assertEqual(dockerfile.count('--mount=type=secret,id=axonos_password,required=true'), 2)

@@ -944,6 +944,79 @@ Do not repair a hash label blindly: resolve the actual drift through reviewed
 maintenance before retrying. Re-review hash/reconciliation behavior when
 upgrading Compose; the implementation was checked against v2.39.2 and v5.1.4.
 
+### NetBird proxy trust and public CAPI status
+
+On 30 November 2026 the connected NetBird identity for the app ingress was
+`axonos-proxy-oke.netbird.selfhosted`. The gate still trusted the address of
+a disconnected predecessor. Ordinary app navigation could succeed while the
+privacy-status handler rejected forwarded HTTPS before it could return consent
+preferences. An independent client verified HTTP 200 from the public status URL at
+08:11:31 IST after the correction.
+
+When the proxy is replaced, confirm the expected identity against the ingress
+deployment and the **connected** record in the host NetBird client. Set the
+following values in the private production `.env`. Substitute the verified
+address locally. Keep peer addresses and raw NetBird status out of tickets,
+commits and deployment output.
+
+| Gate variable | Required production value |
+| --- | --- |
+| `X_CAPI_TRUSTED_PROXY_CIDRS` | The single connected app proxy's IPv4 address with an explicit `/32`. Replace the retired address. |
+| `X_CAPI_TRUSTED_PROXY_HOPS` | `1`. The ingress supplies the external scheme and nginx forwards it to the gate. |
+
+For live deployments the controller runs the read-only
+`netbird status --json` command inside `netbird-client`. It checks the resolved
+**prospective gate environment** against the exact connected identity at
+preflight and configuration rechecks. Stale trust, extra addresses, broader
+networks, an unexpected hop count, and unavailable or ambiguous peer status stop
+the live deployment. If the desired values appear stale after a host update,
+check for shell overrides of the same variables. The check never changes trust.
+A healthy worker alone cannot establish that public ingress reaches the consent handler.
+
+| Lifecycle | Effective configuration |
+| --- | --- |
+| Listener process restart | Supervisor normally passes the gate's container environment to `novnc` and `axgt-api`. For the November correction, only those two program sections in the running container's `/etc/supervisor/conf.d/supervisord.conf` received a CIDR override. A targeted Supervisor reread and update applied it. |
+| Restart of the same container | Docker retains its creation-time environment and writable layer. The November Supervisor override therefore survives. Editing the host `.env` alone takes effect on recreation. |
+| Gate container recreation | Docker discards the in-container override. Compose resolves the central gate's two variables from the deployment environment. The persistent November correction used a write-only append of the replacement CIDR assignment to the host `.env`. That final assignment superseded the old value. The Dockerfile copies the repository Supervisor file, which inherits both variables and contains no peer address. |
+
+Use the targeted production gate rollout with the reviewed image when a
+recreation is required. The image needs no change for a peer rotation.
+During the November hotfix, container inspection still showed the old
+creation-time CIDR. Use the effective public listener and the public endpoint
+when verifying a process-level correction.
+
+From an independent network, run this anonymous check. It uses verified TLS,
+requests only the status endpoint and prints no response body.
+
+```bash
+python3 - <<'PYTHON'
+import http.client
+import json
+
+conn = http.client.HTTPSConnection("app.axonos.io", timeout=10)
+try:
+    conn.request("GET", "/api/x-attribution/status",
+                 headers={"Accept": "application/json", "Cache-Control": "no-cache"})
+    response = conn.getresponse()
+    if response.status != 200:
+        raise SystemExit(f"Public privacy status failed (HTTP {response.status})")
+    status = json.loads(response.read(16384))
+    if (status.get("state") != "idle" or status.get("enabled") is not True
+            or (status.get("preferences") or {}).get("enabled") is not True
+            or status.get("context") or status.get("csrf")):
+        raise SystemExit("Unexpected anonymous privacy status")
+    print("Public privacy status HTTP 200, idle, preferences enabled")
+finally:
+    conn.close()
+PYTHON
+```
+
+Send no cookies, click identifiers, or forwarding headers. An HTTP 400 with
+`https_required` on the public route calls for checking the peer and the
+forwarded scheme. A TLS failure occurs before there is a CAPI HTTP response.
+An idle HTTP 200 verifies the public privacy endpoint. Confirm X acceptance
+separately from a genuine conversion.
+
 ## Commands and options
 
 After reviewing/committing the release and establishing the maintenance window:

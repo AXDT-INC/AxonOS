@@ -6,6 +6,7 @@ The caller pipes resolved Compose/inspect JSON here rather than storing it.
 """
 
 import hashlib
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -33,6 +34,25 @@ class Refusal(Exception):
 def require(condition, message):
     if not condition:
         raise Refusal(message)
+
+
+def check_live_proxy_trust(gate_env, status_json):
+    """Compare the prospective gate trust with NetBird's connected app proxy."""
+    try:
+        peers = json.loads(status_json)['peers']['details']
+        connected = [p for p in peers
+                     if p['fqdn'].lower().removesuffix('.') == 'axonos-proxy-oke.netbird.selfhosted'
+                     and p['status'].lower() == 'connected']
+        require(len(connected) == 1, 'Expected exactly one connected NetBird app proxy identity')
+        address = ipaddress.IPv4Address(str(connected[0]['netbirdIp']))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise Refusal('Cannot verify NetBird app proxy status or IPv4 address') from None
+    require(not (address.is_loopback or address.is_unspecified or address.is_multicast),
+            'Invalid NetBird app proxy address')
+    require(str(gate_env.get('X_CAPI_TRUSTED_PROXY_HOPS', '')).strip() == '1'
+            and str(gate_env.get('X_CAPI_TRUSTED_PROXY_CIDRS', '')).strip() == f'{address}/32',
+            'Live gate must trust only the connected NetBird app proxy /32 with one hop; '
+            'review the deployment environment and shell overrides')
 
 
 def capi_module(root):

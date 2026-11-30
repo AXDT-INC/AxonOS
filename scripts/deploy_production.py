@@ -455,6 +455,10 @@ class Deployment:
         config = json.loads(self.compose_run('config', '--format', 'json', capture=True, label='Combined Compose configuration'))
         fingerprint = checked_output(checks.config_check, config, self.root, self.mode, self.secret_snapshot())
         resources.validate_shared(config, self.root)
+        if self.mode == 'live':
+            status = self.docker('exec', 'netbird-client', 'netbird', 'status', '--json',
+                                 capture=True, label='Read-only NetBird app proxy status')
+            checks.check_live_proxy_trust(config['services']['axonos']['environment'], status)
         return config, fingerprint
 
     def secret_snapshot(self):
