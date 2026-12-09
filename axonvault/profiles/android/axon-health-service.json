@@ -1,0 +1,10 @@
+{
+  "serviceURL": "https://app.axonos.io/vault/v1",
+  "issuer": "https://app.axonos.io",
+  "authorizationEndpoint": "https://app.axonos.io/oauth/authorize",
+  "tokenEndpoint": "https://app.axonos.io/oauth/token",
+  "clientID": "io.axondao.axonlife.android",
+  "audience": "urn:axonlife:private-sync",
+  "domain": "app.axonos.io",
+  "recipient": "axonlife-private-sync"
+}

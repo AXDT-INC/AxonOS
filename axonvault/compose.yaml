@@ -1,0 +1,66 @@
+# Opt-in services. The AxonOS default stack does not include this file.
+x-service: &service
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: [/tmp]
+  restart: "no"
+
+services:
+  edge:
+    image: nginx:1.27-alpine
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    volumes:
+      - ./ingress/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ingress/vault.conf:/etc/nginx/vault.conf:ro
+      - ${AXON_VAULT_CONFIG_DIR:?Set a private config directory}/edge:/run/vault:ro
+    depends_on: [issuer, vault]
+    networks: [vault_front, vault_private]
+
+  issuer:
+    <<: *service
+    build: ./issuer
+    environment:
+      AXON_VAULT_ORIGIN: ${AXON_VAULT_ORIGIN:?Set the public HTTPS origin}
+      AXON_VAULT_SIGNING_KEY: /run/issuer/signing.pem
+      AXON_VAULT_SUBJECT_KEY: /run/issuer/subject.key
+      AXON_VAULT_LOOKUP_DSN: /run/issuer/lookup.dsn
+      AXGT_AUTH_COOKIE_NAME: ${AXGT_AUTH_COOKIE_NAME:-axgt_auth_token}
+      AXON_TLS_CERT: /run/issuer/tls.pem
+      AXON_TLS_KEY: /run/issuer/tls.key
+    volumes:
+      - ${AXON_VAULT_CONFIG_DIR:?Set a private config directory}/issuer:/run/issuer:ro
+      - grants:/data
+    networks: [vault_private, wallet_identity]
+
+  vault:
+    <<: *service
+    build: .
+    environment:
+      AXON_SERVICE_MODE: secure
+      AXON_LISTEN: 0.0.0.0
+      AXON_OIDC_ISSUER: ${AXON_VAULT_ORIGIN}
+      AXON_OIDC_AUDIENCE: urn:axonlife:private-sync
+      AXON_OIDC_CLIENT_IDS: '["io.axondao.axonlife.android","io.axondao.axonlife.ios"]'
+      AXON_OIDC_JWKS: /run/vault/jwks.json
+      AXON_TLS_CERT: /run/vault/tls.pem
+      AXON_TLS_KEY: /run/vault/tls.key
+      AXON_DOMAIN: ${AXON_VAULT_DOMAIN:?Set the public service domain}
+      AXON_RECIPIENT: axonlife-private-sync
+      AXON_SNAPSHOT_DAYS: ${AXON_SNAPSHOT_DAYS:?Set the reviewed snapshot retention}
+      AXON_RECEIPT_DAYS: ${AXON_RECEIPT_DAYS:?Set the reviewed receipt retention}
+      AXON_ERASURE_CHECKPOINT: /checkpoint/erasure.sqlite
+    volumes:
+      - ${AXON_VAULT_CONFIG_DIR}/vault:/run/vault:ro
+      - records:/data
+      - checkpoint:/checkpoint
+    networks: [vault_private]
+
+networks:
+  vault_front: {internal: true}
+  vault_private: {internal: true}
+  wallet_identity: {internal: true}
+volumes:
+  records:
+  checkpoint:
+  grants:

@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!service/
+!service/*.mjs
+!zk/
+!zk/*.mjs
+!LICENSE

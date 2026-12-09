@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AxonOS wallet sign-in</title>
+</head>
+<body>
+<main>
+  <h1>Sign in to AxonLife for {{ platform }}</h1>
+  {% if address %}
+  <p>Continue with your AxonOS wallet <strong>{{ address }}</strong>?</p>
+  <p>AxonLife will receive access to your private sync account. You choose activity and sleep permissions separately in the app.</p>
+  <form id="approval" action="/oauth/authorize" method="post">
+    <input type="hidden" name="ticket" value="{{ ticket }}">
+    <input type="hidden" name="return_mode" value="link">
+    <button type="submit" name="decision" value="allow">Continue</button>
+    <button type="submit" name="decision" value="deny">Cancel</button>
+  </form>
+  {% else %}
+  <p>Use your existing AxonOS wallet. Sign the one-time message to prove ownership.</p>
+  <p><button id="connect" type="button" hidden>Connect wallet</button></p>
+  <p>You can also <a href="/" target="_blank" rel="noopener noreferrer">sign in on AxonOS</a>, then <a href="">reload this page</a>.</p>
+  <details>
+    <summary>Sign the message in a separate wallet</summary>
+    <form id="start">
+      <label>Public wallet address <input id="wallet" required pattern="0x[0-9A-Fa-f]{40}" autocomplete="off"></label>
+      <button>Get sign-in message</button>
+    </form>
+    <form id="finish" hidden>
+      <p>Sign this exact message using personal_sign in your wallet.</p>
+      <pre id="message"></pre>
+      <label>One-time signature <input id="signature" required autocomplete="off" spellcheck="false"></label>
+      <button>Verify wallet</button>
+    </form>
+  </details>
+  <p role="status" id="status"></p>
+  <p><a href="{{ cancel }}">Cancel and return to AxonLife</a></p>
+  <script nonce="{{ nonce }}">
+    const byId = id => document.getElementById(id);
+    let address, message;
+    async function challenge(candidate) {
+      const response = await fetch('/api/auth/challenge?wallet_address=' + encodeURIComponent(candidate), {cache:'no-store'});
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (!data.challenge) throw new Error();
+      return data.challenge;
+    }
+    async function verify(candidate, challengeText, signature) {
+      const response = await fetch('/api/auth/verify-wallet', {
+        method:'POST', headers:{'Content-Type':'application/json'}, cache:'no-store',
+        body: JSON.stringify({wallet_address:candidate, message:challengeText, signature})
+      });
+      if (!response.ok) throw new Error();
+      location.reload();
+    }
+    if (typeof window.ethereum?.request === 'function') {
+      byId('connect').hidden = false;
+      byId('connect').onclick = async () => {
+        byId('connect').disabled = true;
+        try {
+          const [candidate] = await window.ethereum.request({method:'eth_requestAccounts'});
+          const text = await challenge(candidate);
+          const signature = await window.ethereum.request({method:'personal_sign', params:[text, candidate]});
+          await verify(candidate, text, signature);
+        } catch {
+          byId('status').textContent = 'Wallet sign-in did not finish. Reconnect to try again.';
+          byId('connect').disabled = false;
+        }
+      };
+    }
+    byId('start').onsubmit = async event => {
+      event.preventDefault();
+      byId('finish').hidden = true;
+      byId('status').textContent = '';
+      const candidate = byId('wallet').value.trim();
+      try {
+        const text = await challenge(candidate);
+        address = candidate;
+        message = text;
+        byId('message').textContent = message;
+        byId('signature').value = '';
+        byId('finish').hidden = false;
+      } catch { byId('status').textContent = 'Could not get a sign-in message. Check the address and try again.'; }
+    };
+    byId('finish').onsubmit = async event => {
+      event.preventDefault();
+      try {
+        await verify(address, message, byId('signature').value.trim());
+      } catch {
+        byId('status').textContent = 'Verification failed. Request a fresh message and sign it with the same wallet.';
+      }
+    };
+  </script>
+  {% endif %}
+</main>
+</body>
+</html>

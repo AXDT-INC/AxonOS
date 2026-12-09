@@ -1,0 +1,73 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: gate
+      POSTGRES_USER: gate
+      POSTGRES_PASSWORD: disposable
+    volumes:
+      - ./issuer/session.sql:/docker-entrypoint-initdb.d/10-session.sql:ro
+      - ./tests/test-login.sql:/docker-entrypoint-initdb.d/20-login.sql:ro
+    tmpfs: [/var/lib/postgresql/data]
+    networks: [wallet_identity]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gate -d gate"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  gate:
+    image: ${AXON_TEST_GATE_IMAGE:-axonos:latest}
+    pull_policy: never
+    entrypoint: ["/usr/bin/python3", "/axonos_gate/websockify_gate.py"]
+    environment:
+      AXGT_CHALLENGE_DB_URL: postgresql://gate:disposable@postgres/gate
+      AXGT_AUTH_COOKIE_SECURE: "true"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../axonos_gate:/axonos_gate:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [wallet_identity, web]
+  edge:
+    volumes:
+      - ./tests/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on: [issuer, vault, gate]
+    networks:
+      web: {aliases: [app.axonos.test]}
+      vault_private: {}
+  chromium:
+    image: selenium/standalone-chromium:4.38.0@sha256:7a43e20a6ccc585f7308985bb4342a0dbd0522e2aa5b530bb7ea490f99b23570
+    shm_size: 512m
+    environment:
+      SE_LOG_LEVEL: WARNING
+      SE_ENABLE_TRACING: "false"
+      SE_START_VNC: "false"
+      SE_START_NO_VNC: "false"
+    networks: [web]
+    healthcheck:
+      test: ["CMD", "/opt/bin/check-grid.sh"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+  acceptance:
+    image: ${AXON_TEST_GATE_IMAGE:-axonos:latest}
+    pull_policy: never
+    entrypoint: ["/usr/bin/python3", "-B", "/tests/acceptance.py"]
+    environment:
+      TEST_ORIGIN: ${AXON_VAULT_ORIGIN}
+    volumes:
+      - ./tests:/tests:ro
+      - ./profiles:/profiles:ro
+      - ${AXON_VAULT_CONFIG_DIR}/edge/tls.pem:/edge.pem:ro
+      - ${AXON_VAULT_CONFIG_DIR}/edge/ca.pem:/ca.pem:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [web]
+networks:
+  web: {internal: true}

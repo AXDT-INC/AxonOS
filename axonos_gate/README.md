@@ -2,6 +2,8 @@
 
 This module implements **prepaid deposit-credit billing** for AxonOS remote desktop access. Users pay with **ETH**, **USDC** (fixed-$1 stablecoin rail), or **AXGT** (Model B, +bonus) to a revenue wallet, submit the transaction hash for verification, and receive usage minutes. Optional **CARD** payments use Stripe-hosted Checkout and credit the same verified wallet after a signed successful-payment webhook. Autonomous agents can pay via the **x402** HTTP-402 rail (gate pays gas) and provision headless SSH sessions. Sessions consume minutes via heartbeat-based incremental billing. See [`docs/TOKENOMICS.md`](../docs/TOKENOMICS.md) for the crypto payment model and [`docs/ENVIRONMENT_VARIABLES.md`](../docs/ENVIRONMENT_VARIABLES.md) for every config var.
 
+AxonLife mobile clients can reuse the gate's wallet identity for private health sync through the opt-in [AxonVault integration](../axonvault/README.md).
+
 ## Official References
 
 - **AxonDAO website**: `https://axondao.io`
