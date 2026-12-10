@@ -40,9 +40,12 @@ From the AxonOS repository root, run the following with Docker Compose, Python 3
 
 ```sh
 ./axonvault/tests/run.sh
+./axonvault/tests/run.sh pilot
 ```
 
 The runner creates a unique project, a fresh PostgreSQL gate database, independent SQLite volumes, disposable EVM wallets, and a one-day CA. It uses internal Docker networks and publishes zero host ports. The acceptance clients contact `app.axonos.test`. The project removes its containers, test volumes and temporary keys on exit.
+
+The pilot suite exercises an allowed wallet and an excluded wallet on both mobile registrations. It also removes a member with an outstanding grant and an enrolled device. The issuer and vault each read the same roster. For the production issuer, mount its directory read-only in both services, set `AXON_PILOT_SUBJECTS` to the mounted JSON file, and use `issuer/pilot_roster.py --from-gate` with the running gate container, issuer origin, subject key and output path. Refresh the roster when `AXONOS_WHITELISTED_WALLETS` changes or the gate is replaced. Wallet addresses and derived subjects belong outside the repository.
 
 | Check | Observed in the isolated integration |
 |---|---|
@@ -67,3 +70,11 @@ The supplied Android and iOS directories contain READMEs only. These tests exerc
 4. Give `edge/` its `tls.pem`, `tls.key` and trusted upstream `ca.pem`. Upstream certificates must cover the service names `issuer` and `vault`. Configure `AXON_VAULT_CONFIG_DIR`, `AXON_VAULT_ORIGIN`, `AXON_VAULT_DOMAIN`, `AXON_SNAPSHOT_DAYS` and `AXON_RECEIPT_DAYS`. Match `AXGT_AUTH_COOKIE_NAME` if the gate uses a custom name. The fixture uses 7 and 3 days. The deployment operator chooses and discloses the real retention terms.
 5. The private edge listens on port 8443 on the dedicated `vault_front` network. After release approval, route the public vault prefix, the three OAuth endpoints and the discovery endpoint to this edge on the existing wallet origin. Keep the web UI and `/api/auth/*` on the existing gate. An existing Nginx HTTPS ingress can instead include [the exact route configuration](ingress/vault.conf) on the private service network. Configure all upstream access logs and shared caches to omit token exchanges, payloads and authorization URLs.
 6. Compare both signed packages against the registered clients and profiles using the supplied archive's `prototype/client/provider-readiness.mjs`. Exercise sign-in, cancellation, pairing, separate grants, restore and withdrawal on supported signed devices. Android enrollment requires Android 13 or newer. Verify the public TLS chain and certificate renewal, review capacity and retention, and rehearse restoring backups against the separate erasure checkpoint before enabling external traffic.
+
+## Recovering after a withdrawal
+
+Withdrawing consent clears the active remote ciphertext for the selected category and blocks further uploads and downloads until the account grants consent again. Records already saved on a device remain available there.
+
+Close ingress before restoring records. Keep the current erasure checkpoint when testing or restoring a database backup. The service rejects a database that predates a withdrawal recorded in that checkpoint. To rehearse against a deployed version, run `./axonvault/tests/run-restore-drill.sh CONTAINER` with the vault container name. The Compose drill uses its immutable image ID, synthetic records and separate temporary filesystems.
+
+On a single host, a whole-host restore can rewind the records and the checkpoint together. Keep ingress, the issuer and the vault offline until independent evidence covers every withdrawal through the last accepted request and operators verify the corresponding deletions in the recovered database. Record the evidence before reopening. If complete evidence is unavailable, the outage can continue indefinitely. To roll back application code, retain the current records, checkpoint, grants and keys.
