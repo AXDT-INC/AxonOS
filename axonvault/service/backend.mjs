@@ -87,8 +87,9 @@ function migrate(db, realm) {
 }
 
 export class Backend {
-  constructor(file, { domain = 'axonlife.test', realm = 'development', consentRecipient = recipient, retention, checkpoint, confirmRetentionReset } = {}) {
+  constructor(file, { domain = 'axonlife.test', realm = 'development', consentRecipient = recipient, retention, checkpoint, confirmRetentionReset, requirePilot } = {}) {
     this.domain = domain;
+    this.requirePilot = requirePilot;
     this.requirePrincipal = realm !== 'development';
     this.recipient = consentRecipient;
     this.db = new DatabaseSync(file);
@@ -136,7 +137,7 @@ export class Backend {
       }
       const saved = this.db.prepare('SELECT state FROM identity WHERE id=1').get();
       const state = saved ? JSON.parse(saved.state) : {};
-      const auth = new IdentityService(state, { domain: this.domain });
+      const auth = new IdentityService(state, { domain: this.domain, requirePilot: this.requirePilot });
       let result;
       let failure;
       try {

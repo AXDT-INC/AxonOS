@@ -40,12 +40,13 @@ function verifyChallenge(challenge, signature) {
 // All operations are synchronous. The service serializes calls and commits this
 // JSON-compatible state before acknowledging a mutation. Never log the returned token.
 export class IdentityService {
-  constructor(state, { domain, now = Date.now }) {
+  constructor(state, { domain, now = Date.now, requirePilot }) {
     if (typeof domain !== 'string' || !/^[a-zA-Z0-9.:-]{1,253}$/.test(domain)) {
       throw new TypeError('Configure a fixed relying-party domain, optionally with a port');
     }
     this.state = state;
     this.domain = domain;
+    this.requirePilot = requirePilot;
     this.now = now;
     state.accounts ??= [];
     state.sessions ??= [];
@@ -84,6 +85,7 @@ export class IdentityService {
 
   accountChallenge({ publicKey, existingAccountId }, identity) {
     const principal = identity?.principal;
+    this.requirePilot?.(principal);
     const accessUntil = identity?.expiresAt;
     bytesFromBase64Url(publicKey, 32);
     if (existingAccountId !== undefined) {
@@ -103,6 +105,7 @@ export class IdentityService {
 
   accountVerify({ id, signature }) {
     const c = this.take(id, 'account', undefined);
+    this.requirePilot?.(c.principal);
     if (c.accessUntil !== undefined && c.accessUntil <= this.now()) reject(401, 'Issuer token expired');
     verifyChallenge(c, signature);
     if (this.state.sessions.length >= maxSessions) reject(429, 'Session capacity reached');
@@ -138,6 +141,7 @@ export class IdentityService {
     const hash = digestToken(token);
     const session = this.state.sessions.find(s => s.hash === hash && s.domain === this.domain);
     if (!session) reject(401, 'Invalid session');
+    this.requirePilot?.(this.state.accounts.find(a => a.id === session.accountId)?.principal);
     return session;
   }
 
@@ -267,6 +271,7 @@ export class IdentityService {
         identity.issuedAt > now || now - identity.issuedAt >= recentLoginWindow || identity.expiresAt <= now) {
       reject(401, 'Fresh issuer authentication required');
     }
+    this.requirePilot?.(identity.principal);
     return identity.principal;
   }
 

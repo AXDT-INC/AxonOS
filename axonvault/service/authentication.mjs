@@ -134,10 +134,30 @@ export function configure(env) {
     return { mode:'development',backend:{},listen:env.AXON_LISTEN ?? '127.0.0.1' };
   }
   const settings = issuerSettings(env);
+  const roster = env.AXON_PILOT_SUBJECTS;
+  if (!roster && (new URL(settings.issuer).hostname === 'app.axonos.io' || settings.domain === 'app.axonos.io')) {
+    throw new Error('Production vault requires a pilot subject list');
+  }
+  function pilotPrincipals() {
+    const subjects = JSON.parse(readFileSync(roster, 'utf8'));
+    if (!Array.isArray(subjects) || subjects.length > 256 ||
+        subjects.some(sub => typeof sub !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(sub))) {
+      throw new Error('Invalid pilot subject list');
+    }
+    return subjects.map(sub => createHash('sha256').update(JSON.stringify([settings.issuer, sub])).digest('hex'));
+  }
+  if (roster) pilotPrincipals();
+  function requirePilot(principal) {
+    let allowed;
+    try { allowed = pilotPrincipals().includes(principal); }
+    catch { throw Object.assign(new Error('Pilot authorization unavailable'), { status: 503 }); }
+    if (!allowed) throw Object.assign(new Error('Pilot access denied'), { status: 403 });
+  }
   const verifier = issuerVerifier(settings);
   return {
     mode:'secure',listen:env.AXON_LISTEN ?? '127.0.0.1',
     backend:{...storageSettings(env,settings),
+      requirePilot: roster ? requirePilot : undefined,
       confirmRetentionReset:env.AXON_RETENTION_CHANGE === 'reset-health-consent'},
     tls:{cert:readFileSync(required(env,'TLS_CERT')),key:readFileSync(required(env,'TLS_KEY')),minVersion:'TLSv1.3'},
     ...verifier,

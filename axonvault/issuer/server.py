@@ -34,12 +34,32 @@ def digest(value):
     return hashlib.sha256(value.encode("ascii")).digest()
 
 
+def pilot_subjects(path):
+    subjects = json.loads(Path(path).read_text())
+    if (not isinstance(subjects, list) or len(subjects) > 256
+            or any(not isinstance(s, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", s) for s in subjects)):
+        raise ValueError("Invalid pilot subject list")
+    return subjects
+
+
 def create_app():
     origin = os.environ["AXON_VAULT_ORIGIN"]
     url = urlsplit(origin)
     if (url.scheme != "https" or not url.hostname or origin != "https://" + url.netloc
             or not re.fullmatch(r"[a-z0-9.-]+(:[0-9]+)?", url.netloc)):
         raise ValueError("Expected a canonical HTTPS origin")
+    roster = os.environ.get("AXON_PILOT_SUBJECTS")
+    if url.hostname == "app.axonos.io" and not roster:
+        raise ValueError("Production issuer requires a pilot subject list")
+    if roster:
+        pilot_subjects(roster)
+
+    def pilot_allowed(sub):
+        try:
+            return not roster or sub in pilot_subjects(roster)
+        except (ValueError, OSError):
+            abort(503)
+
     key = serialization.load_pem_private_key(Path(os.environ["AXON_VAULT_SIGNING_KEY"]).read_bytes(), None)
     if not isinstance(key, rsa.RSAPrivateKey) or not 2048 <= key.key_size <= 8192:
         raise ValueError("Expected a 2048 to 8192 bit RSA signing key")
@@ -146,12 +166,15 @@ def create_app():
         address = wallet()
         ticket = None
         if address:
+            sub = subject(address)
+            if not pilot_allowed(sub):
+                return jsonify(error="access_denied"), 403
             ticket = secrets.token_urlsafe(32)
             now = int(time.time())
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute("DELETE FROM grants WHERE expires <= ?", (now,))
                 db.execute("INSERT INTO grants VALUES (?,?,?,?,?,?,?,NULL)",
-                           (digest(ticket), digest(request.cookies[cookie_name]), subject(address), p["client_id"], p["code_challenge"],
+                           (digest(ticket), digest(request.cookies[cookie_name]), sub, p["client_id"], p["code_challenge"],
                             p["state"], now + 300))
         g.style_nonce = secrets.token_urlsafe(24)
         g.nonce = secrets.token_urlsafe(24)
@@ -170,6 +193,8 @@ def create_app():
         address = wallet()
         if not address:
             abort(401)
+        if p["decision"] == "allow" and not pilot_allowed(subject(address)):
+            return jsonify(error="access_denied"), 403
         now = int(time.time())
         code = secrets.token_urlsafe(32)
         lookup = (digest(p["ticket"]), digest(request.cookies[cookie_name]), subject(address), now)
@@ -209,6 +234,8 @@ def create_app():
                                 AND expires>? RETURNING subject""",
                              (digest(p["code"]), p["client_id"], b64(digest(p["code_verifier"])), now)).fetchone()
             if not row:
+                return jsonify(error="invalid_grant"), 400
+            if not pilot_allowed(row[0]):
                 return jsonify(error="invalid_grant"), 400
             access = jwt.encode(dict(iss=origin, sub=row[0], aud=AUDIENCE, client_id=p["client_id"],
                                      scope=SCOPE, iat=now, exp=now + TOKEN_SECONDS,
