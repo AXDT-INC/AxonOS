@@ -64,6 +64,8 @@ The supplied Android and iOS directories contain READMEs only. These tests exerc
 
 ## Deployment handoff
 
+For the production mobile profiles, follow the [wallet pilot deployment guide](DEPLOYMENT.md). It connects the existing wallet gate to the private services and covers a fresh installation, migration and rollback.
+
 1. Prepare a private configuration directory outside the checkout. Give `issuer/` the files `tls.pem`, `tls.key`, `signing.pem`, `subject.key` and `lookup.dsn`. Use an RSA signing key of 2,048 to 8,192 bits and 32 random bytes for the subject key. Preserve the subject key across releases and signing-key rotation. Only the issuer runtime UID 10001 needs access to these secrets.
 2. Have the gate database administrator apply [the lookup function](issuer/session.sql) and grant the `axonvault_lookup` role to a dedicated login. Put that login's connection string in `issuer/lookup.dsn`. Attach the gate database to the issuer's private `wallet_identity` network. Restrict the login to this lookup, and use verified PostgreSQL TLS when crossing hosts.
 3. Give `vault/` its own `tls.pem`, `tls.key` and independently verified public `jwks.json`, readable by UID 1000. The issuer's key ID is the unpadded base64url SHA-256 of its DER SubjectPublicKeyInfo. Pin the replacement public key before switching signers, signal the vault with SIGHUP, then keep the previous pin through the last token's expiry. Use separate storage for health records, the erasure checkpoint and issuer grants. Restore and purge procedures must preserve withdrawals.

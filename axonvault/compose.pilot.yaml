@@ -1,0 +1,45 @@
+# Use with compose.yaml for the production mobile profiles. All external
+# resources must already exist, including each of the three state volumes.
+services:
+  edge:
+    networks:
+      vault_front:
+        aliases: [axonvault-pilot-edge-1]
+      vault_private: {}
+    volumes:
+      - ./ingress/pilot-nginx.conf:/etc/nginx/nginx.conf:ro
+  issuer:
+    environment:
+      AXON_PILOT_SUBJECTS: /run/pilot/subjects.json
+    volumes:
+      - type: bind
+        source: ${AXON_VAULT_CONFIG_DIR:?Set the private config directory}/pilot
+        target: /run/pilot
+        read_only: true
+        bind: {create_host_path: false}
+  vault:
+    environment:
+      AXON_PILOT_SUBJECTS: /run/pilot/subjects.json
+    volumes:
+      - type: bind
+        source: ${AXON_VAULT_CONFIG_DIR:?Set the private config directory}/pilot
+        target: /run/pilot
+        read_only: true
+        bind: {create_host_path: false}
+networks:
+  vault_front: !override
+    external: true
+    name: ${AXON_VAULT_FRONT_NETWORK:?Set the gate-to-edge private network}
+  wallet_identity: !override
+    external: true
+    name: ${AXON_VAULT_IDENTITY_NETWORK:?Set the issuer-to-database private network}
+volumes:
+  records:
+    external: true
+    name: ${AXON_VAULT_RECORDS_VOLUME:?Select the records volume}
+  checkpoint:
+    external: true
+    name: ${AXON_VAULT_CHECKPOINT_VOLUME:?Select the erasure checkpoint volume}
+  grants:
+    external: true
+    name: ${AXON_VAULT_GRANTS_VOLUME:?Select the issuer grants volume}
