@@ -93,6 +93,8 @@ def create_app():
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; "
             f"form-action 'self' io.axondao.axonlife.oauth:; connect-src 'self'; {scripts}")
+        if "style_nonce" in g:
+            response.headers["Content-Security-Policy"] += f"; style-src 'nonce-{g.style_nonce}'"
         return response
 
     def fields(data, required, optional=()):
@@ -151,6 +153,7 @@ def create_app():
                 db.execute("INSERT INTO grants VALUES (?,?,?,?,?,?,?,NULL)",
                            (digest(ticket), digest(request.cookies[cookie_name]), subject(address), p["client_id"], p["code_challenge"],
                             p["state"], now + 300))
+        g.style_nonce = secrets.token_urlsafe(24)
         g.nonce = secrets.token_urlsafe(24)
         cancel = CALLBACK + "?" + urlencode({"error": "access_denied", "state": p["state"]})
         return render_template("authorize.html", address=address, ticket=ticket, nonce=g.nonce,
@@ -185,6 +188,7 @@ def create_app():
         # Some system browsers require a user gesture for a private-use URI.
         # The browser response gives that gesture a first-party, no-store page.
         if p.get("return_mode") == "link":
+            g.style_nonce = secrets.token_urlsafe(24)
             return render_template("return.html", callback=callback)
         return redirect(callback, 303)
 

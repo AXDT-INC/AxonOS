@@ -25,7 +25,7 @@ class Browser:
         der = pub.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
         pin = base64.b64encode(hashlib.sha256(der).digest()).decode("ascii")
         caps = {"browserName": "chrome",
-                "goog:chromeOptions": {"args": ["--headless=new", "--ignore-certificate-errors-spki-list=" + pin]}}
+                "goog:chromeOptions": {"mobileEmulation": {"deviceMetrics": {"width": 320, "height": 568, "pixelRatio": 2}}, "args": ["--headless=new", "--ignore-certificate-errors-spki-list=" + pin]}}
         self.driver = requests.Session()
         self.driver.trust_env = False
         res = self.driver.post(DRIVER + "/session", json={"capabilities": {"alwaysMatch": caps}}, timeout=40)
@@ -80,8 +80,11 @@ def main():
                 assert wallet.address.lower() in message
                 signed = wallet.sign_message(encode_defunct(text=message))
                 ui.type("#signature", "0x" + bytes(signed.signature).hex())
+                assert ui.wait("parseFloat(getComputedStyle(document.querySelector('#signature')).fontSize) >= 16 && document.documentElement.scrollWidth <= 320")
                 ui.click("#finish button")
             assert ui.wait("document.querySelector('strong')?.textContent") == wallet.address.lower()
+            assert ui.wait("""(() => { const box = document.querySelector('button[value=allow]').getBoundingClientRect();
+                return document.documentElement.scrollWidth <= 320 && box.left >= 0 && box.right <= 320 && box.height >= 44; })()""")
             ui.click("button[value=allow]")
             # Chromium has no mobile OS handler. Exercise the same callback the
             # browser offers to the user for a native handoff.
