@@ -87,6 +87,7 @@ Use the same transport override in the wallet test client and preserve the canon
 |---|---|
 | Existing wallet sign-in, discovery, JWKS | HTTPS verifies. Ordinary sign-in succeeds. Discovery advertises the canonical issuer, endpoints and S256. The signing key matches the configured public pin. |
 | Listed disposable wallet | Complete S256 for both mobile clients and verify the same account. Enroll a fresh secondary with the authorized primary, then authenticate with the secondary's signed proof. |
+| Embedded wallet | For both clients, redeem the [signed wallet grant](README.md#embedded-wallet-sign-in) and compare its subject with browser sign-in. Check rejection after expiry, after a successful redemption, with a different verifier, and with a valid signature from an unlisted wallet. Public activation requires gate and private-edge support for the exact challenge path. |
 | Second, unlisted disposable wallet | Ordinary sign-in succeeds. Both vault authorization requests are denied. No vault token is issued and wallet-cookie enrollment is denied. |
 | Anonymous health reads | Activity and sleep each return 401. Use only synthetic records for any consent, upload or restore checks. |
 

@@ -17,6 +17,7 @@ OAUTH = {
     DISCOVERY: ("GET",),
     "/oauth/jwks": ("GET",),
     "/oauth/authorize": ("GET", "POST"),
+    "/oauth/wallet/challenge": ("POST",),
     "/oauth/token": ("POST",),
 }
 MAX_VAULT_BODY = 514 * 1024
@@ -116,7 +117,7 @@ def forward(handler, target):
                 status = upstream.status
                 response_headers = [(name, upstream.headers[name]) for name in (
                     "Content-Type", "Location", "Content-Security-Policy", "Referrer-Policy",
-                    "X-Frame-Options", "X-Content-Type-Options", "WWW-Authenticate",
+                    "X-Frame-Options", "X-Content-Type-Options", "WWW-Authenticate", "Retry-After",
                 ) if name in upstream.headers]
             finally:
                 upstream.close()

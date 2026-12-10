@@ -7,6 +7,7 @@ import subprocess
 from urllib.parse import parse_qs, urlsplit
 
 from acceptance import Account, CALLBACK, Device, ORIGIN, PROFILES, api, b64, browser, grant, http, sign_in
+from embedded_wallet import check_expiration, exercise, rejected, signed
 
 
 def sync_wallets(raw, other_wallet, *, valid=True):
@@ -54,6 +55,7 @@ def main():
     device = Device()
     access = grant(web, "ios", pilot)
     device.login(access)
+    signed_ticket, expiry_ticket, expires = exercise(pilot, excluded, access, device)
     android = grant(web, "android", pilot)
     pending_login = api("POST", "account/challenge", android, {"publicKey": device.key})
     device.call("GET", "health/epochs/0/sync/activity", expected=403)
@@ -64,6 +66,7 @@ def main():
     result = parse_qs(urlsplit(response.headers["Location"]).query)
     assert result["state"] == [state]
     sync_wallets(None, excluded.address)
+    rejected(signed_ticket)
     http("POST", "/oauth/authorize", 403, session=web, headers={"Origin": ORIGIN}, data=pending_ticket)
     form = dict(code=result["code"][0], grant_type="authorization_code", client_id=PROFILES["android"]["clientID"],
                 redirect_uri=CALLBACK, code_verifier=verifier)
@@ -75,6 +78,11 @@ def main():
     print("PASS 6080: allowlisted Android and iOS S256, signed enrollment and consent")
     print("PASS 6080: second signed wallet denied authorization for both clients and denied enrollment")
     print("PASS removal blocked approval, code exchange, issued JWT, pending enrollment and active device session")
+    before_listing, _, _ = signed(excluded, "ios")
+    sync_wallets(excluded.address, pilot.address)
+    rejected(before_listing)
+    sync_wallets(raw, excluded.address)
+    check_expiration(expiry_ticket, expires)
 
 
 if __name__ == "__main__":

@@ -34,6 +34,31 @@ Use the system browser, `response_type=code`, `grant_type=authorization_code`, `
 
 [Android profile](profiles/android/axon-health-service.json) · [iOS profile](profiles/ios/axon-health-service.json)
 
+## Embedded wallet sign-in
+
+The two registered clients can also use an embedded EVM wallet. Read `wallet_challenge_endpoint` and `token_endpoint` from discovery on the configured HTTPS issuer. Select this flow when `grant_types_supported` includes `urn:axonlife:grant-type:wallet-signature`. Use form-encoded POST bodies for both steps.
+
+1. Generate a fresh PKCE verifier (43–128 unreserved ASCII characters). Its S256 challenge is the unpadded base64url SHA-256 of the ASCII verifier. POST `address`, `client_id`, `resource`, `scope`, `code_challenge_method=S256` and `code_challenge` to `/oauth/wallet/challenge`. Use a lowercase `0x` address, the registered client ID, resource `urn:axonlife:private-sync` and scope `axonlife:account`. The JSON response contains `nonce` (64 lowercase hex digits) and `expires_at` (integer Unix seconds).
+2. Substitute the literal request and response values below. Use the exact configured issuer, decimal expiry and UTF-8 bytes joined by single LF characters, with no trailing LF. Have the wallet approve an EIP-191 personal signature of these bytes.
+
+```text
+AxonVault sign-in v1
+Issuer: {issuer}
+Wallet: {address}
+Client: {client_id}
+Resource: {resource}
+Scope: axonlife:account
+Nonce: {nonce}
+Expires: {expires_at}
+S256: {code_challenge}
+```
+
+3. POST `grant_type=urn:axonlife:grant-type:wallet-signature`, the same `address`, `client_id`, `resource` and `scope`, plus `nonce`, `signature` and `code_verifier` to `/oauth/token`. Send the 65-byte personal signature as hex (`r || s || v`). A successful exchange returns the same five-minute bearer token format and wallet subject as browser sign-in. Continue with signed device authentication and the existing category consent flow.
+
+A nonce lasts 180 seconds and supports one successful redemption. The issuer limits challenges to six per address during their lifetime and 120 valid challenge requests per fixed minute across all addresses. A rate-limited request returns 429 and `Retry-After`. The unsigned challenge response keeps roster membership private. A wallet must qualify when requesting the nonce and when receiving a token. An expired, already used, ineligible or incorrectly signed grant, or a mismatched verifier, returns `invalid_grant`. The vault independently checks current eligibility at enrollment and on device sessions.
+
+The issuer keeps the challenge address, signed fields, eligibility at request time and redemption status in its grants database. Expired rows are purged on issuer startup and on subsequent challenge requests. Signatures and PKCE verifiers are used only for verification.
+
 ## Isolated verification
 
 From the AxonOS repository root, run the following with Docker Compose, Python 3 with `cryptography`, OpenSSL, and the local AxonOS gate image. Set `AXON_TEST_GATE_IMAGE` to the local gate image tag when it differs from `axonos:latest`.
@@ -70,7 +95,7 @@ For the production mobile profiles, follow the [wallet pilot deployment guide](D
 2. Have the gate database administrator apply [the lookup function](issuer/session.sql) and grant the `axonvault_lookup` role to a dedicated login. Put that login's connection string in `issuer/lookup.dsn`. Attach the gate database to the issuer's private `wallet_identity` network. Restrict the login to this lookup, and use verified PostgreSQL TLS when crossing hosts.
 3. Give `vault/` its own `tls.pem`, `tls.key` and independently verified public `jwks.json`, readable by UID 1000. The issuer's key ID is the unpadded base64url SHA-256 of its DER SubjectPublicKeyInfo. Pin the replacement public key before switching signers, signal the vault with SIGHUP, then keep the previous pin through the last token's expiry. Use separate storage for health records, the erasure checkpoint and issuer grants. Restore and purge procedures must preserve withdrawals.
 4. Give `edge/` its `tls.pem`, `tls.key` and trusted upstream `ca.pem`. Upstream certificates must cover the service names `issuer` and `vault`. Configure `AXON_VAULT_CONFIG_DIR`, `AXON_VAULT_ORIGIN`, `AXON_VAULT_DOMAIN`, `AXON_SNAPSHOT_DAYS` and `AXON_RECEIPT_DAYS`. Match `AXGT_AUTH_COOKIE_NAME` if the gate uses a custom name. The fixture uses 7 and 3 days. The deployment operator chooses and discloses the real retention terms.
-5. The private edge listens on port 8443 on the dedicated `vault_front` network. After release approval, route the public vault prefix, the three OAuth endpoints and the discovery endpoint to this edge on the existing wallet origin. Keep the web UI and `/api/auth/*` on the existing gate. An existing Nginx HTTPS ingress can instead include [the exact route configuration](ingress/vault.conf) on the private service network. Configure all upstream access logs and shared caches to omit token exchanges, payloads and authorization URLs.
+5. The private edge listens on port 8443 on the dedicated `vault_front` network. After release approval, route the public vault prefix, authorization, token, wallet challenge, JWKS and discovery endpoints to this edge on the existing wallet origin. Keep the web UI and `/api/auth/*` on the existing gate. An existing Nginx HTTPS ingress can instead include [the exact route configuration](ingress/vault.conf) on the private service network. Configure all upstream access logs and shared caches to omit token exchanges, payloads and authorization URLs.
 6. Compare both signed packages against the registered clients and profiles using the supplied archive's `prototype/client/provider-readiness.mjs`. Exercise sign-in, cancellation, pairing, separate grants, restore and withdrawal on supported signed devices. Android enrollment requires Android 13 or newer. Verify the public TLS chain and certificate renewal, review capacity and retention, and rehearse restoring backups against the separate erasure checkpoint before enabling external traffic.
 
 ## Recovering after a withdrawal

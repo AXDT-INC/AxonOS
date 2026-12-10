@@ -17,6 +17,10 @@ import jwt
 import psycopg2
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from eth_account import Account
+from eth_account.messages import encode_defunct
+from eth_keys.exceptions import BadSignature
+from eth_utils.exceptions import ValidationError
 from flask import Flask, abort, g, jsonify, redirect, render_template, request
 
 CLIENTS = {"io.axondao.axonlife.android": "Android", "io.axondao.axonlife.ios": "iOS"}
@@ -24,6 +28,11 @@ CALLBACK = "io.axondao.axonlife.oauth:/callback"
 AUDIENCE = "urn:axonlife:private-sync"
 SCOPE = "axonlife:account"
 TOKEN_SECONDS = 300
+WALLET_GRANT = "urn:axonlife:grant-type:wallet-signature"
+WALLET_FIELDS = ("address", "client_id", "resource", "scope")
+CHALLENGE_SECONDS = 180
+CHALLENGES_PER_WALLET = 6
+CHALLENGES_PER_MINUTE = 120
 
 
 def b64(data):
@@ -32,6 +41,12 @@ def b64(data):
 
 def digest(value):
     return hashlib.sha256(value.encode("ascii")).digest()
+
+
+def signed_transcript(row):
+    return "\n".join(("AxonVault sign-in v1", f"Issuer: {row['issuer']}", f"Wallet: {row['address']}",
+                      f"Client: {row['client']}", f"Resource: {row['resource']}", f"Scope: {row['scope']}",
+                      f"Nonce: {row['nonce']}", f"Expires: {row['expires']}", f"S256: {row['challenge']}"))
 
 
 def pilot_subjects(path):
@@ -87,6 +102,13 @@ def create_app():
             code BLOB UNIQUE)""")
         db.execute("CREATE INDEX IF NOT EXISTS grants_expiry ON grants(expires)")
         db.execute("DELETE FROM grants WHERE expires<=?", (int(time.time()),))
+        db.execute("""CREATE TABLE IF NOT EXISTS wallet_challenges (
+            nonce TEXT PRIMARY KEY, issuer TEXT NOT NULL, address TEXT NOT NULL, client TEXT NOT NULL,
+            resource TEXT NOT NULL, scope TEXT NOT NULL, challenge TEXT NOT NULL, expires INTEGER NOT NULL,
+            eligible INTEGER NOT NULL, redeemed INTEGER NOT NULL DEFAULT 0)""")
+        db.execute("CREATE INDEX IF NOT EXISTS wallet_challenge_expiry ON wallet_challenges(expires)")
+        db.execute("DELETE FROM wallet_challenges WHERE expires<=?", (int(time.time()),))
+        db.execute("CREATE TABLE IF NOT EXISTS wallet_challenge_rate (minute INTEGER PRIMARY KEY, count INTEGER NOT NULL)")
 
     app = Flask(__name__, static_folder=None)
     app.config["MAX_CONTENT_LENGTH"] = 8192
@@ -137,6 +159,20 @@ def create_app():
     def subject(address):
         return b64(hmac.digest(subject_key, (origin + "\0" + address.lower()).encode(), "sha256"))
 
+    def access_token(sub, client):
+        now = int(time.time())
+        access = jwt.encode(dict(iss=origin, sub=sub, aud=AUDIENCE, client_id=client,
+                                 scope=SCOPE, iat=now, exp=now + TOKEN_SECONDS, jti=secrets.token_urlsafe(24)),
+                            key, algorithm="RS256", headers={"typ": "at+jwt", "kid": kid})
+        return jsonify(access_token=access, token_type="Bearer", expires_in=TOKEN_SECONDS, scope=SCOPE)
+
+    def wallet_fields(extra):
+        p = fields(request.form, (*WALLET_FIELDS, *extra))
+        if (not re.fullmatch(r"0x[0-9a-f]{40}", p["address"]) or p["client_id"] not in CLIENTS
+                or p["resource"] != AUDIENCE or p["scope"] != SCOPE or request.headers.get("Authorization")):
+            abort(400)
+        return p
+
     @app.errorhandler(400)
     def invalid(_):
         return jsonify(error="invalid_request"), 400
@@ -145,7 +181,8 @@ def create_app():
     def metadata():
         return jsonify(issuer=origin, authorization_endpoint=origin + "/oauth/authorize",
                        token_endpoint=origin + "/oauth/token", jwks_uri=origin + "/oauth/jwks",
-                       grant_types_supported=["authorization_code"], scopes_supported=[SCOPE],
+                       wallet_challenge_endpoint=origin + "/oauth/wallet/challenge",
+                       grant_types_supported=["authorization_code", WALLET_GRANT], scopes_supported=[SCOPE],
                        response_types_supported=["code"], code_challenge_methods_supported=["S256"],
                        token_endpoint_auth_methods_supported=["none"])
 
@@ -217,8 +254,72 @@ def create_app():
             return render_template("return.html", callback=callback)
         return redirect(callback, 303)
 
+    @app.post("/oauth/wallet/challenge")
+    def wallet_challenge():
+        p = wallet_fields(("code_challenge_method", "code_challenge"))
+        challenge = p["code_challenge"]
+        if p["code_challenge_method"] != "S256" or not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge):
+            abort(400)
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            now = int(time.time())
+            minute = now // 60
+            db.execute("DELETE FROM wallet_challenges WHERE expires<=?", (now,))
+            db.execute("DELETE FROM wallet_challenge_rate WHERE minute<>?", (minute,))
+            counted = db.execute("""INSERT INTO wallet_challenge_rate VALUES (?,1)
+                ON CONFLICT(minute) DO UPDATE SET count=count+1 WHERE count<? RETURNING count""",
+                                 (minute, CHALLENGES_PER_MINUTE)).fetchone()
+            if not counted:
+                return jsonify(error="rate_limited"), 429, {"Retry-After": str(60 - now % 60)}
+            count, first_expiry = db.execute("SELECT COUNT(*), MIN(expires) FROM wallet_challenges WHERE address=?",
+                                             (p["address"],)).fetchone()
+            if count >= CHALLENGES_PER_WALLET:
+                return jsonify(error="rate_limited"), 429, {"Retry-After": str(first_expiry - now)}
+            # An unsigned request must not reveal whether an address belongs to the pilot.
+            address = p["address"]
+            eligible = bool(roster and not address.startswith("0x6775657374") and pilot_allowed(subject(address)))
+            nonce, expires = secrets.token_hex(32), now + CHALLENGE_SECONDS
+            db.execute("""INSERT INTO wallet_challenges(nonce,issuer,address,client,resource,scope,challenge,expires,eligible)
+                VALUES (?,?,?,?,?,?,?,?,?)""",
+                       (nonce, origin, address, p["client_id"], AUDIENCE, SCOPE, challenge, expires, eligible))
+        return jsonify(nonce=nonce, expires_at=expires)
+
+    def wallet_token():
+        p = wallet_fields(("grant_type", "nonce", "signature", "code_verifier"))
+        if (not re.fullmatch(r"[0-9a-f]{64}", p["nonce"]) or
+                not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", p["code_verifier"])):
+            abort(400)
+        invalid_grant = {"error": "invalid_grant"}, 400
+        if not re.fullmatch(r"(?:0x)?[a-fA-F0-9]{128}(?:00|01|1[bBcC])", p["signature"]):
+            return invalid_grant
+        with closing(sqlite3.connect(database)) as db, db:
+            db.row_factory = sqlite3.Row
+            row = db.execute("""SELECT * FROM wallet_challenges WHERE nonce=? AND issuer=? AND address=?
+                AND client=? AND resource=? AND scope=? AND redeemed=0 AND expires>?""",
+                             (p["nonce"], origin, p["address"], p["client_id"], p["resource"], p["scope"],
+                              int(time.time()))).fetchone()
+            if not row or not hmac.compare_digest(row["challenge"], b64(digest(p["code_verifier"]))):
+                return invalid_grant
+            try:
+                signer = Account.recover_message(encode_defunct(text=signed_transcript(row)), signature=p["signature"])
+            except (ValueError, BadSignature, ValidationError):
+                return invalid_grant
+            if signer.lower() != row["address"]:
+                return invalid_grant
+            # Keep redeemed rows until expiry so redemption cannot reset the issuance quota.
+            used = db.execute("""UPDATE wallet_challenges SET redeemed=1
+                WHERE nonce=? AND redeemed=0 AND expires>unixepoch()""", (row["nonce"],))
+            if used.rowcount != 1 or not row["eligible"] or not roster:
+                return invalid_grant
+            sub = subject(row["address"])
+            if not pilot_allowed(sub):
+                return invalid_grant
+            return access_token(sub, row["client"])
+
     @app.post("/oauth/token")
     def token():
+        if request.form.get("grant_type") == WALLET_GRANT:
+            return wallet_token()
         p = fields(request.form, ("grant_type", "code", "client_id", "redirect_uri", "code_verifier"),
                    ("resource",))
         if p["grant_type"] != "authorization_code":
@@ -237,11 +338,7 @@ def create_app():
                 return jsonify(error="invalid_grant"), 400
             if not pilot_allowed(row[0]):
                 return jsonify(error="invalid_grant"), 400
-            access = jwt.encode(dict(iss=origin, sub=row[0], aud=AUDIENCE, client_id=p["client_id"],
-                                     scope=SCOPE, iat=now, exp=now + TOKEN_SECONDS,
-                                     jti=secrets.token_urlsafe(24)),
-                                key, algorithm="RS256", headers={"typ": "at+jwt", "kid": kid})
-        return jsonify(access_token=access, token_type="Bearer", expires_in=TOKEN_SECONDS, scope=SCOPE)
+            return access_token(row[0], p["client_id"])
 
     return app
 

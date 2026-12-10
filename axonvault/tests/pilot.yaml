@@ -6,6 +6,7 @@ services:
     environment: {AXON_PILOT_SUBJECTS: /run/pilot/subjects.json}
     volumes: ["${AXON_VAULT_CONFIG_DIR}/pilot:/run/pilot:ro"]
   acceptance:
+    networks: [web, vault_front]
     user: "${AXON_TEST_UID}:${AXON_TEST_GID}"
     entrypoint: ["/usr/bin/python3", "-B", "/tests/pilot.py"]
     volumes:
