@@ -655,3 +655,7 @@ Context: a demo from a far region over a screen-share call saw the viewer reconn
 - [x] Mirror the DB-unreachable claim reason in gate_server.py (the :8889 API).
 - [x] WebRTC store: pooled connections are liveness-checked before use so a server-side
       idle timeout never surfaces as a 500 on the agent poll.
+
+## Faster cached Dockerfile building for axonos:latest
+
+- [ ] The RUN sequence needs to be changed to prevent already built layers from building again unnecessarily when main codebase updates are done
