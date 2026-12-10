@@ -22,23 +22,34 @@ services:
     environment:
       AXGT_CHALLENGE_DB_URL: postgresql://gate:disposable@postgres/gate
       AXGT_AUTH_COOKIE_SECURE: "true"
+      AXON_VAULT_ORIGIN: ${AXON_VAULT_ORIGIN}
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - ../axonos_gate:/axonos_gate:ro
+      - ${AXON_VAULT_CONFIG_DIR}/edge/ca.pem:/run/axonvault-gate/ca.pem:ro
+      - ${AXON_VAULT_CONFIG_DIR}/proxy-ip:/run/axonvault-gate/proxy-ip:ro
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     depends_on:
       postgres: {condition: service_healthy}
-    networks: [wallet_identity, web]
+    networks:
+      wallet_identity: {}
+      web: {aliases: [app.axonos.test]}
+      vault_front: {}
   edge:
+    networks:
+      vault_front: {aliases: [axonvault-pilot-edge-1]}
+      vault_private: {}
+  public-proxy:
+    image: nginx:1.27-alpine
+    entrypoint: [nginx, -g, "daemon off;"]
+    network_mode: service:gate
+    depends_on: [gate, edge]
     volumes:
       - ./tests/nginx.conf:/etc/nginx/nginx.conf:ro
-    depends_on: [issuer, vault, gate]
-    networks:
-      web: {aliases: [app.axonos.test]}
-      vault_private: {}
+      - ${AXON_VAULT_CONFIG_DIR}/edge:/run/vault:ro
   chromium:
     image: selenium/standalone-chromium:4.38.0@sha256:7a43e20a6ccc585f7308985bb4342a0dbd0522e2aa5b530bb7ea490f99b23570
     shm_size: 512m

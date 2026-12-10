@@ -35,6 +35,9 @@ for name, host in (("edge", "app.axonos.test"), ("issuer", "issuer"), ("vault", 
     openssl("x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
             "-CAcreateserial", "-days", "1", "-extfile", "leaf.ext", "-out", str(part / "tls.pem"))
 (root / "edge/ca.pem").write_bytes((root / "ca.pem").read_bytes())
+# The test HTTPS proxy shares the gate's network namespace and connects over loopback.
+(root / "proxy-ip").write_text("127.0.0.1\n")
+(root / "proxy-ip").chmod(0o444)
 key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 (root / "issuer/signing.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM,
                                           serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))

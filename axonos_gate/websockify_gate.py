@@ -21,6 +21,8 @@ from http.cookies import SimpleCookie
 from threading import Lock
 from urllib.parse import parse_qs, urlparse, urlsplit
 
+import vault_proxy
+
 # Local security helpers (same directory)
 from security_utils import (
     SimpleRateLimiter,
@@ -1271,6 +1273,8 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
             return super().log_message("HTTP parser event (request details redacted)")
         candidates = getattr(self, "requestline", "").split()
         candidates.append(getattr(self, "path", ""))
+        if any(vault_proxy.is_target(target) for target in candidates):
+            return super().log_message("AxonVault request (target redacted)")
         if any(handoff_http.is_handoff_target(target) for target in candidates):
             # The base parser can log a malformed request line before setting
             # self.path. Inspect its bounded tokens for redaction only; none
@@ -1315,6 +1319,10 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
             # OPTIONS, unsupported verbs, ordinary HTTP, and upgrade requests.
             self._observe_request_gpc_early()
             target = handoff_http.raw_request_target(getattr(self, "requestline", ""))
+            if vault_proxy.is_target(target) or vault_proxy.is_target(self.path):
+                self._vault_response = True
+                vault_proxy.forward(self, target)
+                return False
             if handoff_http.is_handoff_target(target) or handoff_http.is_handoff_target(self.path):
                 self._handoff_raw_target = target
                 self._handle_handoff_request(self.command)
@@ -1389,11 +1397,11 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
 
     def end_headers(self):
         if (getattr(self, '_response_no_cache', False) and not getattr(self, '_handoff_response', False)
-                and not getattr(self, '_intelligence_response', False)):
+                and not getattr(self, '_intelligence_response', False) and not getattr(self, '_vault_response', False)):
             super().send_header('Cache-Control', 'no-cache, must-revalidate')
             super().send_header('Pragma', 'no-cache')
             self._response_no_cache = False
-        if not getattr(self, '_handoff_response', False):
+        if not getattr(self, '_handoff_response', False) and not getattr(self, '_vault_response', False):
             privacy_frame = (
                 x_capi.browser_preferences_config().get('landing_origin', '')
                 if x_capi is not None and self.path == '/privacy-preferences.html'
