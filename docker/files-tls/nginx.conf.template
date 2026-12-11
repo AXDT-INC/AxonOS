@@ -22,9 +22,15 @@ stream {
     # container starts (and keeps routing) regardless of coturn/gate restarts.
     resolver 127.0.0.11 valid=30s;
 
-    map $ssl_preread_protocol $axonos_443_upstream {
+    map $ssl_preread_protocol $axonos_app_upstream {
         default   coturn:3478;
         "~TLSv"   127.0.0.1:8443;
+    }
+
+    # Resolve the issuer by service name so either container can be recreated.
+    map $ssl_preread_alpn_protocols $axonos_443_upstream {
+        acme-tls/1  files-acme:10443;
+        default     $axonos_app_upstream;
     }
 
     server {
@@ -46,8 +52,8 @@ http {
         listen 127.0.0.1:8443 ssl;
         server_name ${FILES_TLS_SERVER_NAME};
 
-        ssl_certificate     /etc/letsencrypt/live/${FILES_TLS_SERVER_NAME}/fullchain.pem;
-        ssl_certificate_key /etc/letsencrypt/live/${FILES_TLS_SERVER_NAME}/privkey.pem;
+        ssl_certificate     /run/files-tls/fullchain.pem;
+        ssl_certificate_key /run/files-tls/privkey.pem;
 
         client_max_body_size 1000m;
 

@@ -174,9 +174,8 @@ services:
   # Direct file plane: shares public TCP 443 between HTTPS (bulk /api/files/*
   # straight to the gate — bypasses the OKE proxy chain, whose upload direction
   # is slow for remote users) and coturn's plain TURN-over-TCP fallback.
-  # Needs a Let's Encrypt cert in the axonos_letsencrypt volume first — see
-  # docs in docker/files-tls/nginx.conf.template; the command below idles
-  # until the cert appears so the stack can come up before issuance.
+  # The entrypoint waits for a certificate in axonos_letsencrypt. Bootstrap a
+  # new volume with a certificate before using port 443 for future renewals.
   files-tls:
     image: nginx:1.27-alpine
     container_name: axonos_files_tls
@@ -195,6 +194,37 @@ services:
     # `nginx -g "daemon off;"`.
     networks:
       - axonos_stack
+
+  # Enable files-renewal on hosts with a provisioned files-acme/ directory
+  # in axonos_letsencrypt. Only the renewal service can write that directory.
+  files-acme:
+    profiles: ["files-renewal"]
+    build: ./docker/files-acme
+    restart: unless-stopped
+    depends_on:
+      files-tls:
+        condition: service_started
+        restart: true
+    environment:
+      FILES_TLS_SERVER_NAME: ${FILES_TLS_SERVER_NAME:-axonconsole.io}
+    healthcheck:
+      test: ["CMD", "/renew-files", "health"]
+      interval: 5m
+      timeout: 5s
+      retries: 1
+      start_period: 30s
+    networks:
+      - axonos_stack
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - type: volume
+        source: axonos_letsencrypt
+        target: /state
+        volume:
+          nocopy: true
+          subpath: files-acme
 
   postgres:
     # PostgreSQL 15.20 security update; keep server and CAPI client images aligned.

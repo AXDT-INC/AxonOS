@@ -703,7 +703,13 @@ Browser upload/download over `/api/files/*` and CPU/RAM/storage telemetry over `
 | `AXGT_FILES_MIN_FREE_BYTES` | `1073741824` | Reject uploads that would leave less than this free (default 1 GiB). |
 | `AXGT_FILES_MAX_FILE_BYTES` | `0` | Hard per-file upload cap; `0` = unlimited (storage is billed per GB-hour). |
 | `AXGT_FILES_PUBLIC_BASE` | *(empty = proxy through the gate)* | Public HTTPS base of the direct TLS file plane (the `files-tls` compose sidecar on `:443`, demuxed from TURN-TCP). When set, bulk uploads/downloads bypass the landing-page proxy. Stays HTTP/1.1 by design. |
-| `FILES_TLS_SERVER_NAME` | `axonconsole.io` (compose) | Certificate hostname the `files-tls` sidecar waits for under `/etc/letsencrypt/live/<name>/fullchain.pem` ([`docker/files-tls/40-wait-for-cert.sh`](../docker/files-tls/40-wait-for-cert.sh)). Set to your own domain. |
+| `FILES_TLS_SERVER_NAME` | `axonconsole.io` (compose) | Hostname served by `files-tls` and renewed by `files-acme`. Nginx prefers the validated, atomically published `files-acme/<name>.served.pem` in the certificate volume. Existing Lego and Certbot certificate pairs also support startup. See [certificate selection](../docker/files-tls/40-wait-for-cert.sh). |
+
+**Container-managed renewal.** On a host with the direct file endpoint configured, provision the root-owned `files-acme/` directory (mode `0700`) in the existing `axonos_letsencrypt` volume before starting `files-tls`. Include `files-renewal` in `COMPOSE_PROFILES` and start the issuer with `docker compose up -d --build files-acme`. A new installation needs a bootstrap certificate so nginx can accept the first port-443 validation.
+
+The issuer saves its chosen ACME renewal time in `files-acme/renewal.json` and sleeps until that time. It falls back to one-third of the certificate lifetime remaining when the CA has no usable renewal window (half for certificates shorter than ten days). On startup it reconciles the installed certificate and honours any persisted retry deadline. After issuance it validates the certificate and key, requests a graceful nginx reload and checks the public certificate fingerprint and the file API's unauthenticated response. Failures retry after one minute, ten minutes, one hour, six hours and then daily. A previous certificate within 24 hours of expiry triggers a `CRITICAL` container log and unhealthy status until verification succeeds.
+
+Inspect the saved UTC deadlines with `docker compose exec -T files-tls cat /etc/letsencrypt/files-acme/renewal.json` and the result with `docker compose logs files-acme`. The Docker health check reads local state without contacting the CA. External notifications require a log or container-health monitor.
 
 `AXGT_FILES_MIN_FREE_BYTES` and `AXGT_FILES_MAX_FILE_BYTES` have no compose `environment:` default; they reach the gate only through `.env` (`env_file: .env`).
 

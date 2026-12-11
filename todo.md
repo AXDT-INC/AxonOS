@@ -200,12 +200,14 @@ already does CORS — nginx side removed), JS read wrong token global
 error paths had them).
 
 Remaining follow-ups:
-- [ ] Cert renewal ~mid-October (manual DNS-01 TXT dance; LE emails warn at
-      ~day 70). GoDaddy API is tier-blocked (token authenticates but domain
-      list empty / ACCESS_DENIED — small-account restriction). For automation:
-      move axonconsole.io NS to Cloudflare free (certbot-dns-cloudflare,
-      non-expiring token) or Expedient ticket for TCP 80 (HTTP-01, no creds).
-      Revoke the useless GoDaddy PAT + delete ~/godaddy-token.txt.
+- [x] Restored the direct file certificate on 2026-12-11 using TLS-ALPN-01 on
+      the existing TCP 443 listener. Verified the public file API, browser
+      upload preflight and STUN binding after a graceful nginx reload.
+- [x] Enabled the container-managed `files-acme` renewal timer on 2026-12-11.
+      The first saved deadline is 2027-02-08 23:44 IST. Certificate replacement,
+      nginx reload, restart recovery and the 24-hour alarm passed isolated tests.
+      Let’s Encrypt staging also validated the production challenge route.
+- [ ] Revoke the unused GoDaddy PAT and remove ~/godaddy-token.txt.
 - [ ] Tell devops the real OKE finding: h2 upload flow-control window, not LB
       shape — same-origin fallback uploads stay ~1.6Mbps for far users until
       the ingress disables h2 for /api/files/ or bulk traffic uses the direct
