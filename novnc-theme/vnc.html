@@ -1226,6 +1226,8 @@ Copyright (C) 2019 The noVNC Authors
                             </svg>
                             Create demo invite
                         </button>
+                        <button type="button" id="axonos_dashboard_grant_btn"
+                            class="axonos-dashboard-guest-btn" hidden>Grant GPU hours</button>
                         <button type="button" id="axonos_dashboard_new_session_btn" class="axonos-dashboard-new-btn">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
                                 <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
@@ -2923,6 +2925,26 @@ Copyright (C) 2019 The noVNC Authors
         </div>
     </div>
 
+    <dialog id="axonos_grant_dialog" class="axonos-schedule-dialog axonos-guest-invite-content"
+        aria-labelledby="axonos_grant_title">
+        <form id="axonos_grant_form">
+            <h2 id="axonos_grant_title">Grant GPU hours</h2>
+            <label class="axonos-guest-invite-label" for="axonos_grant_wallet">Recipient wallet</label>
+            <input id="axonos_grant_wallet" class="axonos-guest-invite-input" type="text" required
+                pattern="0x[0-9a-fA-F]{40}" maxlength="42" autocomplete="off" autocapitalize="none"
+                spellcheck="false" placeholder="0x…" autofocus>
+            <label class="axonos-guest-invite-label" for="axonos_grant_hours">GPU hours</label>
+            <input id="axonos_grant_hours" class="axonos-guest-invite-input" type="number" required
+                min="0.01" step="0.01" max="999999999.99" inputmode="decimal">
+            <p id="axonos_grant_message" class="axonos-guest-invite-message" role="status"></p>
+            <div class="axonos-guest-invite-footer">
+                <button id="axonos_grant_close" type="button" class="axonos-btn axonos-btn--secondary">Close</button>
+                <button id="axonos_grant_submit" type="submit" class="axonos-btn axonos-btn--primary">Confirm grant</button>
+            </div>
+        </form>
+    </dialog>
+    <script src="app/gpu-credit-grants.js"></script>
+
     <!-- Authenticated sponsor workflow; never shown unless wallet-status confirms eligibility. -->
     <div id="axonos_guest_invite_modal" class="axonos-modal" aria-hidden="true" role="dialog"
         aria-modal="true" aria-labelledby="axonos_guest_invite_title">
@@ -3642,6 +3664,7 @@ Copyright (C) 2019 The noVNC Authors
         function axonosResetIdentityAfterFailedWalletAttempt() {
             axonosSetTestCreditEligibility(false);
             axonosSetGuestInviteEligibility(false);
+            window.axonosSetGrantOperator?.(null, null);
             axonosSetIntelligenceAccess(null, null);
             if (window.axonosGuestSession) {
                 verifiedWalletAddress = window.axonosGuestSession.address;
@@ -5248,6 +5271,7 @@ Copyright (C) 2019 The noVNC Authors
                             return { ok: false, data: {}, stale: true };
                         }
                         axonosSetIntelligenceAccess(w, r.ok ? data : null);
+                        window.axonosSetGrantOperator?.(w, r.ok ? data : null);
                         axonosSetTestCreditEligibility(data);
                         axonosSetGuestInviteEligibility(data);
                         // Adopt a rotated token. The HttpOnly cookie follows on
@@ -8844,6 +8868,10 @@ Copyright (C) 2019 The noVNC Authors
                         window.location.replace('/intelligence');
                         return true;
                     }
+                    if (data.can_grant_gpu_hours === true) {
+                        axonosOnWalletVerified(walletAddress, data);
+                        return true;
+                    }
                     var balanceDisplay = (data.balance_axgt != null) ? (String(data.balance_axgt) + ' AXGT') : ((typeof data.remaining_minutes === 'number') ? (data.remaining_minutes + ' min prepaid') : '—');
                     var vmsg = document.getElementById('axonos_verify_deposit_msg');
                     if (vmsg) vmsg.textContent = '';
@@ -10448,6 +10476,7 @@ Copyright (C) 2019 The noVNC Authors
             window.verifiedWalletAuthToken = null;
             axonosSetTestCreditEligibility(false);
             axonosSetGuestInviteEligibility(false);
+            window.axonosSetGrantOperator?.(null, null);
             axonosSetIntelligenceAccess(null, null);
             window.axonosAllowVncConnect = false;
             window.axonosPendingResumeClaim = null;
@@ -12744,6 +12773,7 @@ Copyright (C) 2019 The noVNC Authors
 
         // Handler when wallet is verified
         function axonosOnWalletVerified(walletAddress, data) {
+            window.axonosSetGrantOperator?.(walletAddress, data);
             axonosSetIntelligenceAccess(walletAddress, data);
             if (window.location.search === '?view=intelligence' && data?.intelligence_allowed === true && !axonosIsGuestAddress(walletAddress)) {
                 window.location.replace('/intelligence');

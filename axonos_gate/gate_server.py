@@ -26,6 +26,11 @@ except ImportError:
 
 conversation_rpc = intelligence.conversation_rpc
 
+try:
+    from . import gpu_credit_grants
+except ImportError:
+    import gpu_credit_grants
+
 from security_utils import (
     SimpleRateLimiter,
     client_ip_for_rate_limit,
@@ -938,6 +943,7 @@ def verify_wallet():
         status = get_wallet_access_status(wallet_address, consume_usage=False)
         status["wallet_address"] = wallet_address
         status["guest_invite_minter"] = _can_wallet_mint_guest_invites(wallet_address)
+        status["can_grant_gpu_hours"] = gpu_credit_grants.can_grant(wallet_address)
         # Auth token = wallet ownership (for verify-deposit, session APIs). Desktop/VNC still requires prepaid minutes.
         try:
             token, ttl = _issue_gate_auth_token(wallet_address)
@@ -1281,6 +1287,16 @@ def _guest_denied(wallet_address: str, what: str = "This endpoint"):
     return jsonify(payload), status
 
 
+@app.post('/api/auth/grant-gpu-hours')
+def api_grant_gpu_hours():
+    if not request.is_json or not request.content_length or request.content_length > 2048:
+        return jsonify({"error": "A small JSON grant request is required."}), 400
+    result, status = gpu_credit_grants.submit(
+        request.get_json(silent=True), request.headers.get("X-AXGT-Auth-Token"), _is_gate_auth_token_valid
+    )
+    return jsonify(result), status
+
+
 @app.route('/api/auth/guest-invite', methods=['POST', 'OPTIONS'])
 def api_auth_guest_invite():
     """Mint a demo invite as an authenticated, approved team member.
@@ -1535,6 +1551,7 @@ def wallet_status():
     status = get_wallet_access_status(wallet_address, consume_usage=False)
     status['wallet_address'] = wallet_address
     status['guest_invite_minter'] = _can_wallet_mint_guest_invites(wallet_address)
+    status["can_grant_gpu_hours"] = gpu_credit_grants.can_grant(wallet_address)
 
     # Echo the newest current token, not merely a valid grace token presented
     # by a stale concurrent request. This repairs the JS copy after rotation;

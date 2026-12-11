@@ -44,6 +44,7 @@ _ALLOWED_EVENT_TYPES = frozenset({
     "guest_credit",
     "usage_deduction",
     "refund",
+    "gpu_hour_grant",
     "admin_adjustment",
     "session_expiry",
     "verification_reject",
@@ -1128,6 +1129,55 @@ def record_session_expiry(
 
 # --- Admin helpers (all write ledger, never bypass audit) ---
 
+def _add_prepaid_minutes(cur, wallet, minutes, now):
+    cur.execute(
+        f"""INSERT INTO {_DEPOSITS_TABLE}
+            (wallet_address, credited_minutes_total, remaining_minutes, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (wallet_address) DO UPDATE SET
+            credited_minutes_total = {_DEPOSITS_TABLE}.credited_minutes_total + EXCLUDED.credited_minutes_total,
+            remaining_minutes = {_DEPOSITS_TABLE}.remaining_minutes + EXCLUDED.remaining_minutes,
+            updated_at = EXCLUDED.updated_at
+            RETURNING remaining_minutes""",
+        (wallet, minutes, minutes, now, now),
+    )
+    return float(cur.fetchone()[0])
+
+
+def grant_gpu_minutes(operator, wallet, minutes, request_id):
+    """Commit a grant and its replay receipt in the same ledger transaction."""
+    unavailable = {"error": "Credit ledger temporarily unavailable. Retry this grant."}, 503
+    conn = _get_connection() if init_once() else None
+    if not conn:
+        return unavailable
+    reference = "gpu-grant:" + request_id
+    try:
+        with conn, conn.cursor() as cur:
+            # The indexed synthetic reference is also the lock key across both listeners.
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (reference,))
+            cur.execute(
+                f"""SELECT created_by, wallet_address, minutes_delta, balance_after_minutes
+                    FROM {_LEDGER_TABLE} WHERE event_type = 'gpu_hour_grant' AND reference_tx_hash = %s""",
+                (reference,),
+            )
+            previous = cur.fetchone()
+            if previous:
+                if previous[:3] != (operator, wallet, minutes):
+                    return {"error": "This request ID belongs to a different grant."}, 409
+                balance = float(previous[3])
+            else:
+                balance = _add_prepaid_minutes(cur, wallet, minutes, time.time())
+                _ledger_write(cur, wallet, "gpu_hour_grant", minutes, Decimal(0), balance,
+                              reference_tx_hash=reference, created_by=operator)
+        return {"ok": True, "recipient_wallet": wallet, "credited_minutes": minutes,
+                "balance_after_minutes": balance, "replayed": bool(previous)}, 200
+    except Exception:
+        logger.exception("Could not complete GPU-hour grant")
+        return unavailable
+    finally:
+        conn.close()
+
+
 def credit_wallet_minutes(
     wallet_address: str,
     minutes: float,
@@ -1146,22 +1196,7 @@ def credit_wallet_minutes(
     try:
         now = time.time()
         with conn.cursor() as cur:
-            cur.execute(
-                f"""INSERT INTO {_DEPOSITS_TABLE}
-                    (wallet_address, credited_minutes_total, remaining_minutes, created_at, updated_at)
-                    VALUES (%s, %s, %s, %s, %s)
-                    ON CONFLICT (wallet_address) DO UPDATE SET
-                    credited_minutes_total = {_DEPOSITS_TABLE}.credited_minutes_total + EXCLUDED.credited_minutes_total,
-                    remaining_minutes = {_DEPOSITS_TABLE}.remaining_minutes + EXCLUDED.remaining_minutes,
-                    updated_at = EXCLUDED.updated_at""",
-                (wallet, minutes, minutes, now, now),
-            )
-            cur.execute(
-                f"SELECT remaining_minutes FROM {_DEPOSITS_TABLE} WHERE wallet_address = %s",
-                (wallet,),
-            )
-            row = cur.fetchone()
-            remaining = float(row[0]) if row else 0.0
+            remaining = _add_prepaid_minutes(cur, wallet, minutes, now)
             _ledger_write(
                 cur,
                 wallet,

@@ -209,6 +209,12 @@ credit-grace session only; it never silently starts a new compute session.
 | `AXONOS_TEST_CREDIT_MAX_BALANCE_MINUTES` | `60` | Balance cap for bounded (non-additive) grant paths such as guest funding; finite hard maximum `10080`. The wallet test-credit button is additive and is **not** capped by this value. |
 | `AXONOS_WHITELISTED_WALLETS` | *(none)* | Legacy wallet-list alias only. It does not enable test credits. |
 
+### Workspace GPU-hour grants
+
+Set `AXONOS_GPU_CREDIT_GRANTERS` to a comma-separated list of operator wallet addresses in the gate configuration. After the gate loads the setting, each listed wallet can sign in and select **Your workspace → Grant GPU hours**. An empty list hides the action for everyone. The permission is independent of test credits, demo invites, and Intelligence access.
+
+Enter the recipient wallet and a positive number of GPU hours (up to two decimal places), then select **Confirm grant**. Each hour adds 60 prepaid credits. The receipt shows the recipient balance immediately after the grant. Retrying the same submission returns its receipt. The ledger records the operator, recipient, and credited minutes.
+
 ### ETH deposits (primary payment rail)
 
 | Variable | Default | Description |

@@ -24,6 +24,11 @@ from urllib.parse import parse_qs, urlparse, urlsplit
 import vault_proxy
 
 # Local security helpers (same directory)
+try:
+    from . import gpu_credit_grants
+except ImportError:
+    import gpu_credit_grants
+
 from security_utils import (
     SimpleRateLimiter,
     client_ip_for_rate_limit,
@@ -1587,6 +1592,7 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
             '/api/discount/quote',
             '/api/auth/verify-wallet',
             '/api/auth/guest-invite',
+            '/api/auth/grant-gpu-hours',
             '/api/auth/guest',
             '/api/auth/challenge',
             '/api/auth/wallet-status',
@@ -2088,6 +2094,7 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
             status = get_wallet_access_status(wallet_address, consume_usage=True)
             status['wallet_address'] = wallet_address
             status['guest_invite_minter'] = _can_wallet_mint_guest_invites(wallet_address)
+            status["can_grant_gpu_hours"] = gpu_credit_grants.can_grant(wallet_address)
             # Canonicalize a valid grace/header token to the wallet's newest
             # current token. Concurrent polls can otherwise validate old T1 in
             # grace, fail the current-only TTL lookup, and clear the good T2
@@ -3330,6 +3337,15 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
             result = restart_desktop_session(wallet_address)
             return self._send_json(200, result)
 
+        if ponly == '/api/auth/grant-gpu-hours':
+            data, error = self._read_bounded_json_body(2048, read_timeout_seconds=5)
+            if error or self.headers.get_content_type() != 'application/json':
+                return self._send_json(400, {"error": "A small JSON grant request is required."})
+            result, status = gpu_credit_grants.submit(
+                data, self.headers.get("X-AXGT-Auth-Token"), _is_auth_token_valid
+            )
+            return self._send_json(status, result, no_cache=True)
+
         if ponly == '/api/auth/guest-invite':
             # Mint a demo invite as an authenticated, approved team member.
             # Authorized by the operator's invite-minter list rather than the
@@ -3803,6 +3819,7 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
         status = get_wallet_access_status(wallet_address, consume_usage=False)
         status["wallet_address"] = wallet_address
         status["guest_invite_minter"] = _can_wallet_mint_guest_invites(wallet_address)
+        status["can_grant_gpu_hours"] = gpu_credit_grants.can_grant(wallet_address)
         try:
             token, ttl = _issue_auth_token(wallet_address)
         except Exception as ex:
