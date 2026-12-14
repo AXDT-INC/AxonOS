@@ -1,0 +1,11 @@
+{
+  "name": "axonos-account",
+  "private": true,
+  "scripts": {
+    "build": "esbuild sign-in.js --bundle --platform=browser --minify --legal-comments=inline --outfile=account.js"
+  },
+  "dependencies": {
+    "@privy-io/js-sdk-core": "0.82.2",
+    "esbuild": "0.28.2"
+  }
+}

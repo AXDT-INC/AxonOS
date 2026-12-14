@@ -895,7 +895,7 @@ def _x402_402_body(explicit_version=None, minutes_wanted: float = 0.0, error: st
     return payment_required_for_version(resolve_x402_body_version(explicit_version), minutes_wanted, error)
 
 
-def _issue_auth_token(wallet_address: str, custom_ttl=None) -> tuple[str, int]:
+def _issue_auth_token(wallet_address: str, custom_ttl=None, *, account=False) -> tuple[str, int]:
     # Both listeners share the token table and must use the same wallet key.
     wallet_address = (wallet_address or "").strip().lower()
     if not wallet_address:
@@ -915,7 +915,7 @@ def _issue_auth_token(wallet_address: str, custom_ttl=None) -> tuple[str, int]:
             if custom_ttl is None
             else max(1, int(custom_ttl))
         )
-    token = secrets.token_urlsafe(32)
+    token = ("p." if account else "") + secrets.token_urlsafe(32)
 
     if not _auth_pg_init_once():
         raise RuntimeError("Auth token DB unavailable (Postgres init failed)")
@@ -930,21 +930,21 @@ def _issue_auth_token(wallet_address: str, custom_ttl=None) -> tuple[str, int]:
                 f"DELETE FROM {_AUTH_TABLE} WHERE GREATEST(expires_at, grace_until) <= %s",
                 (now_ts,),
             )
-            # Retire current tokens for this wallet → grace
+            # Keep signed Privy sessions separate from the external wallet cookie lookup.
             grace_until = now_ts + _auth_grace_seconds()
             cur.execute(
                 f"""UPDATE {_AUTH_TABLE}
-                    SET status = 'grace',
-                        grace_until = GREATEST(expires_at, %s)
-                    WHERE wallet_address = %s AND status = 'current'""",
-                (grace_until, wallet_address),
+                    SET status = %s, grace_until = GREATEST(expires_at, %s)
+                    WHERE wallet_address = %s AND status = %s""",
+                ('account_grace' if account else 'grace', grace_until, wallet_address,
+                 'account' if account else 'current'),
             )
             # Insert new token
             cur.execute(
                 f"""INSERT INTO {_AUTH_TABLE}
                     (token, wallet_address, issued_at, expires_at, status, grace_until)
-                    VALUES (%s, %s, %s, %s, 'current', %s)""",
-                (token, wallet_address, now_ts, now_ts + ttl, now_ts + ttl),
+                    VALUES (%s, %s, %s, %s, %s, %s)""",
+                (token, wallet_address, now_ts, now_ts + ttl, 'account' if account else 'current', now_ts + ttl),
             )
         conn.commit()
     except Exception as e:
@@ -956,7 +956,7 @@ def _issue_auth_token(wallet_address: str, custom_ttl=None) -> tuple[str, int]:
     return token, ttl
 
 
-def _current_wallet_token_and_remaining(wallet_address: str) -> tuple[str | None, int | None]:
+def _current_wallet_token_and_remaining(wallet_address: str, *, account=False) -> tuple[str | None, int | None]:
     wallet_address = (wallet_address or "").strip().lower()
     now_ts = time.time()
     guest_ttl = None
@@ -973,9 +973,9 @@ def _current_wallet_token_and_remaining(wallet_address: str) -> tuple[str | None
         with conn.cursor() as cur:
             cur.execute(
                 f"""SELECT token, expires_at FROM {_AUTH_TABLE}
-                    WHERE wallet_address = %s AND status = 'current' AND expires_at > %s
+                    WHERE wallet_address = %s AND status = %s AND expires_at > %s
                     ORDER BY expires_at DESC, issued_at DESC LIMIT 1""",
-                (wallet_address, now_ts),
+                (wallet_address, 'account' if account else 'current', now_ts),
             )
             row = cur.fetchone()
             if row:
@@ -1050,6 +1050,10 @@ def _is_auth_token_valid(token: str, wallet_address: str) -> bool | None:
             if not row:
                 return False
             status, expires_at, grace_until = row
+            if status in ("account", "account_grace"):
+                if not token.startswith("p.") or os.getenv("AXON_PRIVY_ENABLED") != "true":
+                    return False
+                status = "current" if status == "account" else "grace"
             if status == "current":
                 valid_until = float(expires_at)
                 if guest_deadline is not None:
@@ -1071,6 +1075,8 @@ def _is_auth_token_valid(token: str, wallet_address: str) -> bool | None:
 def _rotate_auth_token(existing_token: str, wallet_address: str) -> tuple[str | None, int]:
     wallet_address = (wallet_address or "").strip().lower()
     now_ts = time.time()
+    account = existing_token.startswith("p.")
+    current, grace = ("account", "account_grace") if account else ("current", "grace")
     guest_ttl = None
     if _is_guest_shaped(wallet_address):
         guest_ttl = _guest_auth_ttl_seconds(wallet_address, now_ts=now_ts)
@@ -1090,8 +1096,8 @@ def _rotate_auth_token(existing_token: str, wallet_address: str) -> tuple[str | 
             )
             # Verify existing token belongs to wallet
             cur.execute(
-                f"SELECT 1 FROM {_AUTH_TABLE} WHERE token = %s AND wallet_address = %s",
-                (existing_token, wallet_address),
+                f"SELECT 1 FROM {_AUTH_TABLE} WHERE token = %s AND wallet_address = %s AND status IN (%s, %s)",
+                (existing_token, wallet_address, current, grace),
             )
             if not cur.fetchone():
                 conn.rollback()
@@ -1099,10 +1105,10 @@ def _rotate_auth_token(existing_token: str, wallet_address: str) -> tuple[str | 
             # Check if a newer current token already exists
             cur.execute(
                 f"""SELECT token, expires_at FROM {_AUTH_TABLE}
-                    WHERE wallet_address = %s AND status = 'current'
+                    WHERE wallet_address = %s AND status = %s
                     AND expires_at > %s AND token != %s
                     ORDER BY expires_at DESC LIMIT 1""",
-                (wallet_address, now_ts, existing_token),
+                (wallet_address, current, now_ts, existing_token),
             )
             row = cur.fetchone()
             if row:
@@ -1113,20 +1119,20 @@ def _rotate_auth_token(existing_token: str, wallet_address: str) -> tuple[str | 
                 return row[0], remaining
             # Issue new token
             ttl = guest_ttl if guest_ttl is not None else _auth_ttl_seconds()
-            new_token = secrets.token_urlsafe(32)
+            new_token = ("p." if account else "") + secrets.token_urlsafe(32)
             grace_until = now_ts + _auth_grace_seconds()
             cur.execute(
                 f"""UPDATE {_AUTH_TABLE}
-                    SET status = 'grace',
+                    SET status = %s,
                         grace_until = GREATEST(expires_at, %s)
-                    WHERE wallet_address = %s AND status = 'current'""",
-                (grace_until, wallet_address),
+                    WHERE wallet_address = %s AND status = %s""",
+                (grace, grace_until, wallet_address, current),
             )
             cur.execute(
                 f"""INSERT INTO {_AUTH_TABLE}
                     (token, wallet_address, issued_at, expires_at, status, grace_until)
-                    VALUES (%s, %s, %s, %s, 'current', %s)""",
-                (new_token, wallet_address, now_ts, now_ts + ttl, now_ts + ttl),
+                    VALUES (%s, %s, %s, %s, %s, %s)""",
+                (new_token, wallet_address, now_ts, now_ts + ttl, current, now_ts + ttl),
             )
         conn.commit()
         return new_token, ttl
@@ -1278,6 +1284,8 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
             return super().log_message("HTTP parser event (request details redacted)")
         candidates = getattr(self, "requestline", "").split()
         candidates.append(getattr(self, "path", ""))
+        if any(target.partition("?")[0] in ("/account/sign-in", "/api/auth/account") for target in candidates):
+            return super().log_message("Account request (target redacted)")
         if any(vault_proxy.is_target(target) for target in candidates):
             return super().log_message("AxonVault request (target redacted)")
         if any(handoff_http.is_handoff_target(target) for target in candidates):
@@ -1384,6 +1392,9 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
             requires_https = bool(ticket and ticket.get("mode_scope") == "live")
         if not requires_https:
             return True
+        return self._request_https()
+
+    def _request_https(self):
         peer_ip = self.client_address[0] if getattr(self, "client_address", None) else None
         direct_scheme = "https" if getattr(self.server, "ssl_only", False) else "http"
         return request_is_effectively_https(
@@ -1668,11 +1679,25 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
             return
         return self.send_error(404, "Not Found")
 
+    def _account_request(self):
+        if os.getenv("AXON_PRIVY_ENABLED") != "true" or not _auth_cookie_secure():
+            return self._send_json(404, {"error": "Unavailable"}, no_cache=True)
+        import privy_auth
+        return privy_auth.handle(
+            self, connect=_auth_pg_get_connection, issue=_issue_auth_token,
+            verify_challenge=verify_signed_challenge, is_guest=_is_guest_shaped,
+            cookie_name=_auth_cookie_name(), cookie=_build_auth_cookie, clear_cookie=_clear_auth_cookie,
+            ttl=_auth_ttl_seconds(), limiter=_rate_limiter,
+            client_ip=client_ip_for_rate_limit(self.client_address[0], self.headers.get("X-Forwarded-For")),
+        )
+
     def do_GET(self):
         from urllib.parse import urlsplit as _up_cfg
 
         request_path = _up_cfg(self.path).path
         self._observe_request_gpc_early(request_path)
+        if request_path in ("/account/sign-in", "/api/auth/account"):
+            return self._account_request()
         if request_path == '/intelligence' or request_path.startswith(('/intelligence/share/', '/api/intelligence/')):
             return self._proxy_intelligence('GET')
         if request_path.startswith('/api/x-attribution/handoff/') or request_path in ('/attribution/entry', '/attribution/callback'):
@@ -1918,6 +1943,9 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
                         ),
                     }
                 )
+            if os.getenv("AXON_PRIVY_ENABLED") == "true" and _auth_cookie_secure():
+                import privy_auth
+                payload["account_sign_in"] = bool(privy_auth.app_id())
             return self._send_json(200, payload)
 
         if request_path == '/api/discount/quote':
@@ -2099,7 +2127,11 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
             # current token. Concurrent polls can otherwise validate old T1 in
             # grace, fail the current-only TTL lookup, and clear the good T2
             # cookie written by a peer request.
-            current_token, remaining = _current_wallet_token_and_remaining(wallet_address)
+            if auth_token.startswith("p."):
+                status["account_sign_in"] = True
+                current_token, remaining = _current_wallet_token_and_remaining(wallet_address, account=True)
+            else:
+                current_token, remaining = _current_wallet_token_and_remaining(wallet_address)
             if current_token is None or remaining <= _auth_rotate_before_expiry_seconds():
                 new_token, ttl = _rotate_auth_token(
                     current_token or auth_token,
@@ -2583,7 +2615,7 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
             return {}, "invalid"
         try:
             payload = json.loads(raw.decode("utf-8") or "{}")
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
             return {}, "invalid"
         if not isinstance(payload, dict):
             return {}, "invalid"
@@ -2700,6 +2732,10 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
         pu = urlsplit(self.path)
         ponly = pu.path
         self._observe_request_gpc_early(ponly)
+        if ponly == "/api/auth/account":
+            # Early refusals may leave an unread request body.
+            self.close_connection = True
+            return self._account_request()
         if ponly.startswith('/api/intelligence/'):
             return self._proxy_intelligence('POST')
         if ponly.startswith('/api/x-attribution/handoff/') or ponly in ('/attribution/entry', '/attribution/callback'):
@@ -3510,7 +3546,7 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
             set_cookie = None
             if result.get("verified"):
                 try:
-                    token, ttl = _issue_auth_token(wallet_address)
+                    token, ttl = _issue_auth_token(wallet_address, account=auth_token.startswith("p."))
                     result = dict(result)
                     result["auth_token"] = token
                     result["auth_token_expires_in_seconds"] = ttl
@@ -3754,7 +3790,7 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
             out = dict(claim)
             if claim.get("granted"):
                 try:
-                    auth_token, auth_ttl = _issue_auth_token(wallet_address)
+                    auth_token, auth_ttl = _issue_auth_token(wallet_address, account=token.startswith("p."))
                 except Exception:
                     logger.warning("x402/session token issue failed")
             if settle_result is not None:

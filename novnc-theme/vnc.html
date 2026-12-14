@@ -897,6 +897,9 @@ Copyright (C) 2019 The noVNC Authors
                         <a href="https://docs.axonos.io" target="_blank" rel="noopener noreferrer"
                             class="axonos-cta axonos-cta--ghost">Read the docs</a>
                     </div>
+                    <p id="axonos_account_entry" style="margin: 1rem 0 0; font-size: .95rem" hidden>
+                        <a href="/account/sign-in" style="display: inline-block; padding: .7rem 0; color: #bdb5ff">Sign up or sign in with Google or email</a>
+                    </p>
                     <p id="axonos_session_storage_hint" class="axonos-hero__note">
                         Sessions feature <strong>persistent storage</strong> — files in your home folder are
                         automatically saved for your wallet address between sessions (billed per GB/hour while stored).
@@ -1257,7 +1260,7 @@ Copyright (C) 2019 The noVNC Authors
                             cr/min combined</div>
                     </div>
                     <div class="axonos-dashboard-stat-card">
-                        <div class="axonos-dashboard-stat-card__label">WALLET</div>
+                        <div id="axonos_identity_label" class="axonos-dashboard-stat-card__label">WALLET</div>
                         <div class="axonos-dashboard-stat-card__wallet-row">
                             <span class="axonos-dashboard-stat-card__wallet-dot"></span>
                             <span id="axonos_dashboard_wallet_addr"
@@ -1520,8 +1523,7 @@ Copyright (C) 2019 The noVNC Authors
                         <!-- Step 3: Pay -->
                         <div class="axonos-wizard-pane" id="axonos_wizard_pane_pay">
                             <h2 class="axonos-wizard-title">Add credits & launch</h2>
-                            <p class="axonos-wizard-subtitle">Credits represent minutes of compute. Top up any amount —
-                                unused credits stay on your wallet.</p>
+                            <p class="axonos-wizard-subtitle">Credits represent minutes of compute. Unused credits carry over to future sessions.</p>
 
                             <!-- Wallet list if not connected -->
                             <div id="axonos_wizard_wallet_unconnected" class="axonos-wallet-state"
@@ -1543,6 +1545,9 @@ Copyright (C) 2019 The noVNC Authors
                                 <button type="button" id="axonos_wizard_connect_wallet_btn"
                                     class="axonos-rail-action-btn" style="max-width: 280px; margin: 0 auto;">Connect
                                     Wallet</button>
+                                <p id="axonos_wizard_account_entry" hidden>
+                                    <a href="/account/sign-in" style="color:#bdb5ff">Continue with Google or email</a>
+                                </p>
                             </div>
 
                             <!-- Demo session: Step 3 has nothing to collect. Shown
@@ -1573,7 +1578,13 @@ Copyright (C) 2019 The noVNC Authors
                             <!-- Connected payment card -->
                             <div id="axonos_wizard_wallet_connected" style="display: none;">
                                 <!-- Payment method selector -->
+                                <p id="axonos_account_buy" hidden>
+                                    Launch with your existing credits or
+                                    <a href="/account/sign-in" target="_blank" rel="noopener" style="color:#bdb5ff">manage purchases</a>
+                                    in a new tab. Return here after adding credits.
+                                </p>
                                 <div class="axonos-wizard-token-tabs">
+                                    <button type="button" class="axonos-wizard-token-tab" data-token="balance" style="display:none;">Credits</button>
                                     <button type="button" class="axonos-wizard-token-tab active"
                                         data-token="usdc">USDC</button>
                                     <button type="button" class="axonos-wizard-token-tab" data-token="eth">ETH</button>
@@ -1583,6 +1594,7 @@ Copyright (C) 2019 The noVNC Authors
                                         data-token="card" style="display:none;">CARD</button>
                                 </div>
 
+                                <div id="axonos_wizard_amount_panel">
                                 <!-- Deposit Input Card -->
                                 <div class="axonos-deposit-input-card">
                                     <div id="axonos_wizard_pay_label" class="axonos-deposit-input-label">Amount to deposit</div>
@@ -1646,6 +1658,7 @@ Copyright (C) 2019 The noVNC Authors
                                     <p id="axonos_wizard_card_banner" class="axonos-pay-banner__text" style="display:none;">
                                         Pay with card at standard USD pricing. Payments processed securely by Stripe.
                                         Credits go to your verified AxonOS wallet after payment confirmation.</p>
+                                </div>
                                 </div>
 
                                 <div id="axonos_wizard_test_credit_panel" class="axonos-test-credit-panel" hidden>
@@ -7477,6 +7490,16 @@ Copyright (C) 2019 The noVNC Authors
             fetch(cfgUrl, { method: 'GET' })
                 .then(function (r) { return r.json(); })
                 .then(function (cfg) {
+                    if (cfg && cfg.account_sign_in && !window.axonosGuestEntryPendingOrActive()) {
+                        const entry = document.getElementById('axonos_account_entry');
+                        entry.hidden = false;
+                        document.getElementById('axonos_wizard_account_entry').hidden = false;
+                        fetch('/api/auth/account', { cache: 'no-store' })
+                            .then(response => response.json())
+                            .then(session => {
+                                if (session.authenticated) entry.querySelector('a').textContent = 'Manage your AxonOS account';
+                            }).catch(() => {});
+                    }
                     var addr = (cfg && cfg.axgt_contract_address) ? String(cfg.axgt_contract_address) : '';
                     var rev = (cfg && cfg.axgt_revenue_wallet) ? String(cfg.axgt_revenue_wallet).trim() : '';
                     var minDeposit = (cfg && (cfg.axgt_min_deposit != null || cfg.axgt_min_hold_amount != null))
@@ -7785,6 +7808,10 @@ Copyright (C) 2019 The noVNC Authors
 
         /** Open wallet credit dialog for top-up (keeps auth token; does not reconnect desktop). */
         window.axonosOpenWalletTopUpDialog = function (forcePayment) {
+            if (window.axonosAccountAddress) {
+                window.open('/account/sign-in', '_blank', 'noopener');
+                return;
+            }
             var dlg = document.getElementById('noVNC_credentials_dlg');
             if (dlg) dlg.classList.add('noVNC_open');
             var wallet = window.verifiedWalletAddress;
@@ -10412,6 +10439,7 @@ Copyright (C) 2019 The noVNC Authors
         // UI.disconnect() reads the address/auth-token globals to release ownership,
         // so those credentials must remain intact until the release request starts.
         function clearWalletIdentityAndUi() {
+            window.axonosAccountAddress = null;
             axonosPaymentOperationGeneration += 1;
             axonosWalletConnectGeneration += 1;
             // Intentional identity teardown invalidates every older asynchronous
@@ -10893,6 +10921,7 @@ Copyright (C) 2019 The noVNC Authors
         // owns no running/detached/SSH/grace state. A valid idle switch is signed in
         // immediately; protected state still requires explicit release confirmation.
         function onWalletAccountsChanged(accounts, sourceProvider) {
+            if (window.axonosAccountAddress) return;
             // Provider events belong to a previously connected real wallet.
             // They must never reconcile or clear the synthetic demo identity;
             // an explicit Connect Wallet action performs the handoff instead.
@@ -11107,6 +11136,13 @@ Copyright (C) 2019 The noVNC Authors
             var verified = (window.verifiedWalletAddress || '').trim();
             var verifiedNormalized = verified.toLowerCase();
             window.axonosWalletPreflightFailure = null;
+            if (verified && window.axonosAccountAddress === verifiedNormalized) {
+                return axonosFetchWalletAccessStatus(verified).then(function (result) {
+                    return !!(result.ok && result.data.account_sign_in === true &&
+                        result.data.wallet_address.toLowerCase() === verifiedNormalized &&
+                        window.axonosAccountAddress === verifiedNormalized);
+                }).catch(function () { return false; });
+            }
 
             // No verified identity: nothing stale to reconcile (the not-verified path in
             // UI.connect already routes to the credentials/sign-in dialog).
@@ -11342,6 +11378,16 @@ Copyright (C) 2019 The noVNC Authors
                     // same authenticated wallet can retry the release safely.
                     axonosSyncWalletUnavailableIndicator();
                     return false;
+                }
+                if (window.axonosAccountAddress) {
+                    return fetch('/api/auth/account', { method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ action: 'logout', wallet: window.axonosAccountAddress })
+                    }).then(function (r) {
+                        if (!r.ok && r.status !== 401) return false;
+                        clearWalletIdentityAndUi();
+                        return true;
+                    });
                 }
                 clearWalletIdentityAndUi();
                 return true;
@@ -11854,6 +11900,7 @@ Copyright (C) 2019 The noVNC Authors
         // as a fallback, and the user-selected provider at connect time), idempotently.
         var _walletEventsBound = (typeof WeakSet === 'function') ? new WeakSet() : null;
         function onWalletProviderDisconnected(error, sourceProvider) {
+            if (window.axonosAccountAddress) return;
             if (typeof window.axonosGuestEntryPendingOrActive === 'function' &&
                 window.axonosGuestEntryPendingOrActive()) return;
             var activeProvider = window.__axonosSelectedProvider || selectedEthereumProvider;
@@ -11889,6 +11936,7 @@ Copyright (C) 2019 The noVNC Authors
         }
 
         function onWalletProviderConnected(connectInfo, sourceProvider) {
+            if (window.axonosAccountAddress) return;
             if (typeof window.axonosGuestEntryPendingOrActive === 'function' &&
                 window.axonosGuestEntryPendingOrActive()) return;
             var activeProvider = window.__axonosSelectedProvider || selectedEthereumProvider;
@@ -12733,7 +12781,7 @@ Copyright (C) 2019 The noVNC Authors
                 if (connectBtn) connectBtn.style.display = 'none';
                 if (demoCodeBtn) demoCodeBtn.style.display = 'none';
                 if (userWrap) userWrap.style.display = 'flex';
-                if (addrEl) addrEl.textContent = wallet.slice(0, 6) + '…' + wallet.slice(-4);
+                if (addrEl) addrEl.textContent = window.axonosAccountAddress ? 'My account' : wallet.slice(0, 6) + '…' + wallet.slice(-4);
                 // "—" for an unknown balance: rendering 0 fabricates a zero.
                 // But never downgrade an already-known number to "—" — a null
                 // here usually means a transient wallet-status failure (timeout
@@ -12773,6 +12821,12 @@ Copyright (C) 2019 The noVNC Authors
 
         // Handler when wallet is verified
         function axonosOnWalletVerified(walletAddress, data) {
+            window.axonosAccountAddress = data && data.account_sign_in === true ? walletAddress.toLowerCase() : null;
+            var accountMode = !!window.axonosAccountAddress;
+            var label = document.getElementById('axonos_identity_label');
+            var description = document.getElementById('axonos_dashboard_wallet_info');
+            if (label) label.textContent = accountMode ? 'ACCOUNT' : 'WALLET';
+            if (description) description.textContent = accountMode ? 'Persistent workspace' : 'Ethereum Mainnet';
             window.axonosSetGrantOperator?.(walletAddress, data);
             axonosSetIntelligenceAccess(walletAddress, data);
             if (window.location.search === '?view=intelligence' && data?.intelligence_allowed === true && !axonosIsGuestAddress(walletAddress)) {
@@ -12906,7 +12960,7 @@ Copyright (C) 2019 The noVNC Authors
 
             // Set wallet address display
             if (addrEl) {
-                addrEl.textContent = wallet.slice(0, 6) + '…' + wallet.slice(-4);
+                addrEl.textContent = window.axonosAccountAddress ? 'My account' : wallet.slice(0, 6) + '…' + wallet.slice(-4);
             }
 
             // Fetch session status
@@ -13736,6 +13790,17 @@ Copyright (C) 2019 The noVNC Authors
         }
 
         function axonosStartWizard() {
+            var accountMode = !!window.axonosAccountAddress;
+            if (accountMode) {
+                axonosSelectedPaymentToken = 'balance';
+            } else if (axonosSelectedPaymentToken === 'balance') {
+                axonosSelectedPaymentToken = 'usdc';
+            }
+            document.querySelectorAll('.axonos-wizard-token-tab').forEach(function (tab) {
+                var rail = tab.getAttribute('data-token');
+                if (rail !== 'card') tab.style.display = (rail === 'balance') === accountMode ? '' : 'none';
+                tab.classList.toggle('active', rail === axonosSelectedPaymentToken);
+            });
             axonosCurrentWizardStep = 1;
             // A guest may click an unrestricted landing-page catalog card after
             // redemption. Reapply invite restrictions before rendering the
@@ -14226,6 +14291,10 @@ Copyright (C) 2019 The noVNC Authors
 
             if (!amountInput) return;
 
+            const accountBuy = document.getElementById('axonos_account_buy');
+            const amountPanel = document.getElementById('axonos_wizard_amount_panel');
+            if (accountBuy) accountBuy.hidden = axonosSelectedPaymentToken !== 'balance';
+            if (amountPanel) amountPanel.hidden = axonosSelectedPaymentToken === 'balance';
             // Set up ticker and values based on selected token
             const token = axonosSelectedPaymentToken;
             if (tickerEl) tickerEl.textContent = token === 'card' ? 'USD' : token.toUpperCase();
@@ -14246,6 +14315,7 @@ Copyright (C) 2019 The noVNC Authors
                     : (isSsh && isSsh.checked ? 'Launch Direct SSH Session' : 'Launch GPU Desktop');
             }
 
+            if (token === 'balance') return;
             // Setup quick amounts buttons
             if (quickGrid) {
                 if (token === 'usdc' || token === 'card') {
@@ -14509,6 +14579,11 @@ Copyright (C) 2019 The noVNC Authors
                     });
                 } else {
                     if (!axonosPaymentIdentityIsCurrent(wallet)) return;
+                    if (token === 'balance') {
+                        hideConnectionLoader();
+                        UI.showStatus('Add credits from Manage purchases before launching.', 'warn');
+                        return;
+                    }
                     // This is a payment flow, not a compute launch yet.  Restore
                     // the wizard before opening the wallet/payment interaction;
                     // its own payment phase will reactivate the overlay once sent.
@@ -15177,6 +15252,10 @@ Copyright (C) 2019 The noVNC Authors
         const topbarWalletBtn = document.getElementById('axonos_topbar_wallet_btn');
         if (topbarWalletBtn) {
             topbarWalletBtn.addEventListener('click', function () {
+                if (window.axonosAccountAddress) {
+                    window.open('/account/sign-in', '_blank', 'noopener');
+                    return;
+                }
                 if (typeof axonosGuestActive === 'function' && axonosGuestActive()) {
                     var endGuest = function (ok) {
                         if (!ok) return;
@@ -15275,6 +15354,7 @@ Copyright (C) 2019 The noVNC Authors
                 }
                 window.axonosWalletRestorePending = false;
                 verifiedWalletAddress = lastWallet;
+                window.axonosAccountAddress = data.account_sign_in === true ? lastWallet.toLowerCase() : null;
                 window.verifiedWalletAddress = lastWallet;
                 window.verifiedWalletAuthToken = data.auth_token || null;
                 try {

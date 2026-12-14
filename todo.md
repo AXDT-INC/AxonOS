@@ -661,3 +661,39 @@ Context: a demo from a far region over a screen-share call saw the viewer reconn
 ## Faster cached Dockerfile building for axonos:latest
 
 - [ ] The RUN sequence needs to be changed to prevent already built layers from building again unnecessarily when main codebase updates are done
+
+## Optional Privy accounts and USD compute credits (2026-12-14)
+
+Keep Privy for sign-in and account identity. Use the existing Stripe Checkout
+and credit ledger for USD purchases. See [the setup and rollback guide](docs/PRIVY.md).
+Leave production settings unchanged and keep `AXON_PRIVY_ONRAMP` off.
+
+- [x] Verify sign-in with a Privy development test account, repeat sign-in
+      and an expired zero-value Base Sepolia signature. No transaction was sent.
+- [x] Exercise account-bound Checkout, webhook replay, wallet isolation and
+      interrupted x402 settlement in isolated Compose fixtures with simulated providers.
+- [ ] Validate real email delivery and Google sign-in with a disposable account.
+      Check that Privy returns the same identity and embedded wallet on a fresh
+      device after recovery. Confirm an independent Web3 account stays separate.
+      Keep Apple hidden until its OAuth credentials are configured and tested.
+- [ ] In staging, complete a Stripe sandbox purchase from a Privy account.
+      Verify the same balance after returning to the workspace, an interrupted
+      return and a duplicate webhook. Confirm a second account cannot see the order.
+- [ ] Before rollout, test the desktop GPU launch, pilot restrictions, workspace
+      persistence, SSH and file transfers with a disposable account. Recheck
+      wallet and guest entry and rehearse disabling Privy on both gate listeners.
+
+### Optional settlement of card revenue in Base USDC
+
+- [ ] Check [Stripe Treasury eligibility](https://docs.stripe.com/treasury/stablecoins)
+      for the business that owns the Stripe account and confirm it owns
+      `AXGT_REVENUE_WALLET`. Review fees, refund reserves and account restrictions
+      before enabling a stablecoin balance.
+- [ ] Evaluate converting settled USD revenue to USDC and
+      [transferring it on Base](https://docs.stripe.com/treasury/transfer)
+      to that wallet. Check which steps can be automated and reconciled.
+      A treasury transfer must never issue customer credits a second time.
+- [ ] If settlement per purchase is still needed, confirm provider approval,
+      customer eligibility and wallet ownership rules before testing a hosted
+      onramp. Require separate customer authorization for x402 and verify
+      delivery, amount and replay protection. Keep this separate from Checkout.

@@ -1,0 +1,61 @@
+# Use only with an isolated project name and --env-file /dev/null.
+services:
+  bundle:
+    image: node:22-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32
+    working_dir: /tmp
+    user: "1000:1000"
+    environment:
+      NPM_CONFIG_USERCONFIG: /dev/null
+      NPM_CONFIG_CACHE: /tmp/npm
+    volumes:
+      - ../../novnc-theme/account/package.json:/src/package.json:ro
+      - ../../novnc-theme/account/package-lock.json:/src/package-lock.json:ro
+      - ../../novnc-theme/account/sign-in.js:/src/sign-in.js:ro
+    command: ["sh", "-ec", "cp /src/* . && npm ci --ignore-scripts --no-audit --no-fund >&2 && npm run build >&2 && cat account.js"]
+  gate:
+    image: ${AXON_FIXTURE_GATE_IMAGE:-axonos:gate-1eea482}
+    pull_policy: never
+    entrypoint: ["/usr/bin/python3", "-B", "-u", "/fixture/browser.py"]
+    networks: [isolated]
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    working_dir: /fixture
+    volumes:
+      - ./browser.py:/fixture/browser.py:ro
+      - ../../axonos_gate:/repo/axonos_gate:ro
+      - ../../novnc-theme/axonos-theme.css:/fixture/app/styles/axonos-theme.css:ro
+      - ../../novnc-theme/app/fonts:/fixture/app/fonts:ro
+      - ../../novnc-theme/axon-x.png:/fixture/axon-x.png:ro
+      - ../../novnc-theme/icon.png:/fixture/icon.png:ro
+    environment:
+      PYTHONPATH: /repo:/repo/axonos_gate
+      AXGT_CHALLENGE_DB_URL: postgresql://fixture@pg/fixture
+      USDC_CHAIN_ID: "8453"
+      USDC_CONTRACT_ADDRESS: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+      AXGT_REVENUE_WALLET: "0x7777777777777777777777777777777777777777"
+      USDC_RPC_URL: "https://rpc.invalid"
+      AXGT_ENABLE_X402_SETTLEMENT: "true"
+  pg:
+    image: postgres:15-alpine
+    networks: [isolated]
+    environment:
+      POSTGRES_USER: fixture
+      POSTGRES_HOST_AUTH_METHOD: trust
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fixture"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+  chromium:
+    image: selenium/standalone-chromium:4.38.0@sha256:7a43e20a6ccc585f7308985bb4342a0dbd0522e2aa5b530bb7ea490f99b23570
+    networks: [isolated]
+    shm_size: 1gb
+    environment:
+      SE_ENABLE_TRACING: "false"
+      SE_OFFLINE: "true"
+networks:
+  isolated: {internal: true}

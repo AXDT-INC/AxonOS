@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="privy-app-id" content="__PRIVY_APP_ID__">
+  <title>AxonOS account</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="stylesheet" href="/app/styles/axonos-theme.css">
+  <style>
+    :root { color-scheme: dark; background: var(--bg-0) }
+    html body.account { display: grid; place-items: center; padding: 2rem 1rem; min-height: 100svh }
+    main, main * { box-sizing: border-box }
+    main [hidden], #status:empty { display: none !important }
+    main { position: relative; z-index: 2; width: min(100%, 27rem); min-width: 0;
+      padding: clamp(1.25rem, 5vw, 2.25rem); border-radius: 24px; border: 1px solid var(--hair-2);
+      background: linear-gradient(155deg, var(--panel-2), var(--bg-1) 65%);
+      box-shadow: 0 24px 72px #0006; text-align: center; font: 15px/1.5 var(--font-body) }
+    .axonos-topbar__brand { justify-content: center; margin-bottom: 1.75rem }
+    h1, h2 { margin: 0 0 .5rem; font: 800 1.85rem/1.15 var(--font-display); letter-spacing: -.025em }
+    h2 { font-size: 1.25rem }
+    p { margin: 0 0 1.4rem; color: var(--ink-dim) }
+    a, .link { color: var(--violet-fg); text-decoration: none }
+    .link { display: inline-block; margin-top: 1rem; font: inherit; cursor: pointer; border: 0; background: none }
+    .link:hover, a:not(.axonos-cta):hover { text-decoration: underline }
+    main .axonos-cta, main input { width: 100%; justify-content: center; min-height: 48px }
+    main button + button.axonos-cta { margin-top: .7rem }
+    button:disabled { opacity: .6; cursor: wait }
+    :focus-visible { outline: 2px solid var(--violet-fg); outline-offset: 3px }
+    .divider { display: flex; align-items: center; gap: 1rem; margin: 1.3rem 0; font-size: .85rem }
+    .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--hair-2) }
+    label { display: block; text-align: left; font-weight: 600; font-size: .9rem }
+    input { display: block; padding: .75rem 1rem; border: 1px solid var(--hair-2); margin: .45rem 0 .9rem;
+      border-radius: 12px; background: var(--bg-0); color: var(--ink); font: 1rem var(--font-body) }
+    input::placeholder { color: #949ab4 }
+    input:focus { border-color: var(--violet) }
+    #balance { margin: .6rem 0 1.25rem; color: var(--green); font-weight: 600 }
+    #card-form, #funding { border-top: 1px solid var(--hair-2); padding-top: 1.5rem; margin-top: 1.6rem }
+    #card-form h2 { margin-bottom: 1rem; text-align: left }
+    #card-estimate { display: block; margin: 0 0 1rem; text-align: left; color: var(--ink-dim) }
+    .note, #status { margin: 1.25rem 0 0; font-size: .85rem }
+    #status { color: var(--violet-fg) }
+    @media (max-height: 660px) {
+      html body.account { padding: .75rem }
+      main { padding: 1.1rem }
+      .axonos-topbar__brand, #entry > p { margin-bottom: .9rem }
+      .divider { margin-top: .8rem }
+      #card-form { margin-top: .9rem; padding-top: .9rem }
+      #balance, #card-estimate, #card-form h2 { margin-bottom: .65rem }
+      .link, .note { margin-top: .7rem }
+    }
+  </style>
+  <script defer src="/account/account.js"></script>
+</head>
+<body class="account">
+  <div class="axonos-landing-bg" aria-hidden="true">
+    <div class="axonos-landing-bg__glow"></div>
+    <div class="axonos-landing-bg__grid"></div>
+  </div>
+  <main>
+    <div class="axonos-topbar__brand">
+      <img class="axonos-topbar__logo" src="/axon-x.png" alt="">
+      <span class="axonos-main-title">Axon<span class="axonos-highlight">OS</span></span>
+    </div>
+    <section id="choices" hidden>
+      <div id="entry">
+        <h1>Sign in or sign up</h1>
+        <p>Access your workspace and manage your compute credits.</p>
+        <button class="axonos-cta axonos-cta--ghost" type="button" data-provider="google">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18">
+            <path fill="#4285f4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.91c1.7-1.57 2.69-3.87 2.69-6.62Z"/>
+            <path fill="#34a853" d="M9 18c2.43 0 4.47-.81 5.95-2.18l-2.91-2.26c-.81.54-1.84.86-3.04.86a5.4 5.4 0 0 1-5.05-3.73h-3v2.33A9 9 0 0 0 9 18Z"/>
+            <path fill="#fbbc05" d="M3.95 10.69a5.42 5.42 0 0 1 0-3.38V4.98h-3a9 9 0 0 0 0 8.04Z"/>
+            <path fill="#ea4335" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.58A8.65 8.65 0 0 0 9 0 9 9 0 0 0 .95 4.98l3 2.33A5.4 5.4 0 0 1 9 3.58Z"/>
+          </svg>Continue with Google
+        </button>
+        <button class="axonos-cta axonos-cta--ghost" type="button" data-provider="apple" hidden>
+          <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M17.2 12.7c0-2 1.1-3.7 2.8-4.7a6 6 0 0 0-4.7-2.4c-2-.2-3.9 1.2-4.8 1.2S8 5.6 6.4 5.7C4 5.7 1.6 7.3.6 10.1c-1.6 4.9 2.2 13.4 5.6 13.4 1.5 0 2.2-1 4.3-1 2 0 2.7 1 4.3 1 2 0 4.5-3.8 5.4-6.3a5 5 0 0 1-3-4.5ZM15.6.3c-2.8.2-5.3 2.8-5.1 5.5 2.8.2 5.3-2.6 5.1-5.5Z" transform="translate(2 0)"/>
+          </svg>Continue with Apple
+        </button>
+        <p class="divider">or use email</p>
+        <form id="email-form">
+          <label>Email address<input id="email" type="email" required autocomplete="email" placeholder="you@example.com"></label>
+          <button class="axonos-cta axonos-cta--primary">Send sign-in code</button>
+        </form>
+      </div>
+      <form id="code-form" hidden>
+        <h1>Check your email</h1>
+        <p>Enter the code we sent to your inbox.</p>
+        <label>Sign-in code<input id="code" inputmode="numeric" autocomplete="one-time-code" required></label>
+        <button class="axonos-cta axonos-cta--primary">Verify code</button>
+        <button type="button" class="link" id="reset">Use a different email</button>
+      </form>
+    </section>
+    <section id="workspace" hidden>
+      <h1>My account</h1>
+      <p id="balance"></p>
+      <a href="/vnc.html" class="axonos-cta axonos-cta--ghost">Open your workspace →</a>
+      <form id="card-form" hidden>
+        <h2>Buy compute credits</h2>
+        <label>Amount (USD)<input id="card-amount" inputmode="decimal" autocomplete="off" required aria-describedby="card-estimate"></label>
+        <output id="card-estimate" for="card-amount"></output>
+        <button class="axonos-cta axonos-cta--primary">Pay by card with Stripe</button>
+        <a id="card-status" class="link" hidden>Check previous payment</a>
+      </form>
+      <section id="funding" hidden>
+        <h2>Buy compute credits</h2>
+        <p id="pricing"></p>
+        <p>MoonPay handles card funding in a separate tab. Review its fees and identity checks there. Return here to apply your funds to compute.</p>
+        <form id="purchase">
+          <label>Compute amount (USD)<input id="amount" type="number" step="0.01" value="20" required></label>
+          <button class="axonos-cta axonos-cta--primary">Get MoonPay quote</button>
+        </form>
+        <section id="resume" hidden>
+          <p id="order"></p>
+          <a id="checkout" hidden target="_blank" rel="noopener noreferrer">Open MoonPay →</a>
+          <button class="axonos-cta axonos-cta--ghost" id="check">Check purchase</button>
+          <button class="axonos-cta axonos-cta--primary" id="confirm" hidden>Confirm compute purchase</button>
+          <button class="link" id="cancel">Discard unsubmitted quote</button>
+        </section>
+      </section>
+      <button class="link" id="reauth" hidden>Sign in again to authorize this purchase</button>
+      <p class="note">Signing out leaves GPU sessions running. Stop them in your workspace to end charges.</p>
+    </section>
+    <p role="status" id="status">Checking your session…</p>
+    <button type="button" class="link" id="logout" hidden>Sign out</button>
+    <a id="back" class="link" href="/vnc.html">← Back to AxonOS</a>
+  </main>
+</body>
+</html>

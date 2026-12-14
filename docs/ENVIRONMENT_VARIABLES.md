@@ -391,6 +391,10 @@ Discount logic uses `AXGT_RPC_URL` + `AXGT_CONTRACT_ADDRESS` for server-side `ba
 | `AXGT_CHALLENGE_TTL_SECONDS` | `180` | Wallet signature challenge nonce TTL. |
 | `AXGT_AUTH_COOKIE_NAME` | `axgt_auth_token` | HttpOnly cookie name for auth token. |
 | `AXGT_AUTH_COOKIE_SECURE` | `true` | Set `Secure` flag on auth cookie. |
+| `AXON_PRIVY_ENABLED` | `false` | Optional AxonOS browser sign-in for Google, Apple and email. Requires a trusted HTTPS origin and secure gate cookie. |
+| `AXON_PRIVY_APP_ID` | *(none)* | Public app ID for the gate. Changing it changes the identity namespace for these users. |
+| `AXON_PRIVY_PUBLIC_KEY` | *(none)* | Gate only. Public P-256 token verification key as single-line base64 DER SubjectPublicKeyInfo. |
+| `AXON_PRIVY_ONRAMP` | *(off)* | [Hosted MoonPay funding](PRIVY.md) for embedded accounts. `sandbox` cannot settle. `production` requires existing Base USDC and x402 configuration. Independent of Stripe Checkout. |
 | `AXGT_AUTH_ROTATE_BEFORE_EXPIRY_SECONDS` | `60` | Rotate token when within this many seconds of expiry (websockify path). |
 | `AXGT_AUTH_GRACE_SECONDS` | `15` | Grace window after expiry for in-flight requests (websockify path). |
 | `AXGT_CORS_ORIGINS` | *(empty = same-origin only)* | CORS for `/api/*`. Comma-separated origins or `*`. Parsed by [`security_utils.parse_cors_allowlist`](../axonos_gate/security_utils.py). |

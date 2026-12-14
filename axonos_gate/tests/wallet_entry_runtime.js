@@ -204,6 +204,26 @@ function browser(screen = 'landing') {
 }
 
 async function run() {
+    // An account uses the gate proof even in a browser with no injected provider.
+    {
+        const b = browser();
+        b.restore();
+        b.response(true, { account_sign_in: true, auth_token: 'fixture', remaining_minutes: 0 });
+        await flush();
+        b.currentScreen('dashboard');
+        assert.equal(b.window.axonosAccountAddress, WALLET);
+        vm.runInContext(between('window.axonosEnsureWalletSessionCurrent = function', '// HUD wallet controls'), b.context);
+        for (const [ok, account, wallet, allow] of [
+            [true, true, WALLET, true], [false, true, WALLET, false],
+            [true, false, WALLET, false], [true, true, OTHER_WALLET, false],
+        ]) {
+            b.context.axonosFetchWalletAccessStatus = async () => ({
+                ok, data: { account_sign_in: account, wallet_address: wallet },
+            });
+            assert.equal(await b.window.axonosEnsureWalletSessionCurrent(), allow);
+        }
+        assert.deepEqual(b.state.providerRequests, []);
+    }
     // A deep link returns to Intelligence after signing, including with no Compute credit.
     for (const credit of [0, 71]) {
         const b = browser();

@@ -581,10 +581,11 @@ def _gate_pg_init_once() -> bool:
 
 def _issue_gate_auth_token(wallet_address: str, custom_ttl=None) -> tuple[str, int]:
     now_ts = time.time()
-    token = secrets.token_urlsafe(32)
     wallet_norm = (wallet_address or "").strip().lower()
     if not wallet_norm:
         raise RuntimeError("Wallet address required")
+    account = bool(g and g.get('axon_account_wallet') == wallet_norm)
+    token = ("p." if account else "") + secrets.token_urlsafe(32)
     if _is_guest_shaped(wallet_norm):
         guest_ttl = _gate_guest_auth_ttl_seconds(wallet_norm, now_ts=now_ts)
         if guest_ttl is None:
@@ -609,16 +610,17 @@ def _issue_gate_auth_token(wallet_address: str, custom_ttl=None) -> tuple[str, i
             grace_until = now_ts + _gate_auth_grace_seconds()
             cur.execute(
                 f"""UPDATE {_AUTH_TABLE}
-                    SET status = 'grace',
+                    SET status = %s,
                         grace_until = GREATEST(expires_at, %s)
-                    WHERE wallet_address = %s AND status = 'current'""",
-                (grace_until, wallet_norm),
+                    WHERE wallet_address = %s AND status = %s""",
+                ('account_grace' if account else 'grace', grace_until, wallet_norm,
+                 'account' if account else 'current'),
             )
             cur.execute(
                 f"""INSERT INTO {_AUTH_TABLE}
                     (token, wallet_address, issued_at, expires_at, status, grace_until)
-                    VALUES (%s, %s, %s, %s, 'current', %s)""",
-                (token, wallet_norm, now_ts, now_ts + ttl, now_ts + ttl),
+                    VALUES (%s, %s, %s, %s, %s, %s)""",
+                (token, wallet_norm, now_ts, now_ts + ttl, 'account' if account else 'current', now_ts + ttl),
             )
         conn.commit()
     except Exception as e:
@@ -661,6 +663,10 @@ def _is_gate_auth_token_valid(token: str, wallet_address: str) -> bool | None:
             if not row:
                 return False
             status, expires_at, grace_until = row
+            if status in ("account", "account_grace"):
+                if not token.startswith("p.") or os.getenv("AXON_PRIVY_ENABLED") != "true":
+                    return False
+                status = "current" if status == "account" else "grace"
             if status == "current":
                 valid_until = float(expires_at)
                 if guest_deadline is not None:
@@ -730,10 +736,10 @@ def _gate_current_wallet_token_and_remaining(
         with conn.cursor() as cur:
             cur.execute(
                 f"""SELECT token, expires_at FROM {_AUTH_TABLE}
-                    WHERE wallet_address = %s AND status = 'current'
+                    WHERE wallet_address = %s AND status = %s
                       AND expires_at > %s
                     ORDER BY expires_at DESC, issued_at DESC LIMIT 1""",
-                (wallet_norm, now_ts),
+                (wallet_norm, 'account' if g and g.get('axon_account_wallet') == wallet_norm else 'current', now_ts),
             )
             row = cur.fetchone()
             if row:
@@ -1556,6 +1562,9 @@ def wallet_status():
     # Echo the newest current token, not merely a valid grace token presented
     # by a stale concurrent request. This repairs the JS copy after rotation;
     # ordinary wallets also repair their reload cookie below.
+    if auth_token.startswith('p.'):
+        g.axon_account_wallet = wallet_address.lower()
+        status['account_sign_in'] = True
     current_token, remaining = _gate_current_wallet_token_and_remaining(wallet_address)
     if current_token is None or remaining <= _gate_auth_rotate_before_expiry_seconds():
         current_token, remaining = _rotate_gate_auth_token(
@@ -1793,6 +1802,8 @@ def _authenticated_wallet_for_token(token, denied):
             row = cur.fetchone()
         if row:
             wallet, status, expires, grace = row
+            if token.startswith("p.") and os.getenv("AXON_PRIVY_ENABLED") == "true":
+                status = {"account": "current", "account_grace": "grace"}.get(status, status)
             valid_until = expires if status == "current" else grace if status == "grace" else 0
             if (time.time() < float(valid_until) and validate_wallet_address(wallet)
                     and not _is_guest_shaped(wallet)):
@@ -3188,6 +3199,8 @@ def _require_auth_token(wallet_address: str):
         return jsonify({"error": msg, "reason": msg, "retryable": True}), 503
     if not token:
         return jsonify({"error": "Valid auth token required"}), 401
+    if token.startswith("p."):
+        g.axon_account_wallet = wallet_norm
     return None
 
 

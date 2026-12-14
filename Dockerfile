@@ -1,5 +1,12 @@
 # syntax=docker/dockerfile:1
 ARG AXONOS_GATE_BASE=nvidia/cuda:12.2.2-cudnn8-devel-ubuntu22.04
+FROM node:22-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32 AS account-ui
+WORKDIR /account
+COPY novnc-theme/account/package*.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY novnc-theme/account/sign-in.js ./
+RUN npm run build
+
 FROM ${AXONOS_GATE_BASE}
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -711,6 +718,7 @@ EXPOSE 9090/tcp
 # Apply AxonOS noVNC Theme
 COPY novnc-theme/axonos-theme.css /usr/share/novnc/app/styles/
 COPY novnc-theme/vnc.html /usr/share/novnc/
+COPY --from=account-ui /account/account.js /usr/share/novnc/account/account.js
 COPY novnc-theme/ui.js /usr/share/novnc/app/
 COPY novnc-theme/app/x-attribution.js /usr/share/novnc/app/x-attribution.js
 COPY novnc-theme/privacy-preferences.html /usr/share/novnc/privacy-preferences.html
