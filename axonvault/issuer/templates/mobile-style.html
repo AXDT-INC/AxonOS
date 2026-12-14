@@ -1,10 +1,60 @@
+<link rel="stylesheet" href="/app/styles/axonos-theme.css" nonce="{{ g.style_nonce }}">
 <style nonce="{{ g.style_nonce }}">
   * { box-sizing: border-box; }
-  body { margin: 0; font: 1rem/1.45 system-ui, sans-serif; }
-  main { max-width: 34rem; margin-inline: auto; padding: 1rem; overflow-wrap: anywhere; }
-  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-  input, button { font: inherit; font-size: max(16px, 1rem); min-height: 44px; }
-  input { display: block; width: 100%; margin-block: .25rem .75rem; }
-  #approval { display: grid; gap: .5rem; }
-  #return { display: inline-flex; align-items: center; min-height: 44px; }
+  html { color-scheme: dark; }
+  body {
+    display: grid; place-items: center; min-height: 100svh; margin: 0; padding: 1rem;
+    color: var(--ink, #e9ebf2); background: var(--bg-0, #080910);
+    font: 15px/1.5 var(--font-body, system-ui, sans-serif);
+  }
+  main {
+    position: relative; z-index: 1; width: min(100%, 27rem); min-width: 0;
+    padding: clamp(1.25rem, 5vw, 2.25rem); text-align: center; overflow-wrap: anywhere;
+    border-radius: 24px; border: 1px solid var(--hair-2, #303141);
+    background: linear-gradient(155deg, var(--panel-2, #161726), var(--bg-1, #0d0e18));
+    box-shadow: 0 24px 72px #0006;
+  }
+  main [hidden], #status:empty { display: none !important; }
+  .axonos-topbar__brand { justify-content: center; margin-bottom: 1.75rem; }
+  h1 { font: 800 clamp(1.45rem, 5vw, 1.85rem)/1.2 var(--font-display, system-ui, sans-serif);
+       margin: 0 0 .55rem; letter-spacing: -.025em; }
+  p { color: var(--ink-dim, #c7cce0); margin: 0 0 1.35rem; }
+  a { color: var(--violet-fg, #b7a6ff); }
+  main .axonos-cta, button, input {
+    justify-content: center; width: 100%; min-height: 48px; padding: .8rem;
+    border-radius: 13px; text-align: center; font-size: 15px; line-height: 1.4;
+  }
+  button, summary { cursor: pointer; }
+  button:disabled { opacity: .6; cursor: wait; }
+  a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visible {
+    outline: 2px solid var(--violet-fg, #b7a6ff); outline-offset: 3px;
+  }
+  #approval { display: grid; gap: .75rem; }
+  #return { margin-top: 1rem; }
+  .wallet { margin-top: .75rem; }
+  .wallet > summary { list-style: none; }
+  .wallet > summary::-webkit-details-marker { display: none; }
+  .wallet > summary::after { content: ''; width: 7px; height: 7px; margin-top: -4px;
+    border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+  .wallet[open] > summary::after { transform: rotate(225deg); margin-top: 4px; }
+  .wallet p, .wallet form { margin: 1rem 0 0; }
+  .wallet form { text-align: left; }
+  input, pre { display: block; text-align: left; color: inherit; font: inherit; font-size: 16px;
+    background: #080910; border: 1px solid #393a50; margin: .35rem 0 .75rem; }
+  pre { white-space: pre-wrap; padding: .75rem; font: 13px/1.5 monospace; }
+  .cancel { display: inline-flex; align-items: center; min-height: 44px; margin: 1rem 0 -.5rem;
+    font-size: .9rem; color: var(--ink-dim, #c7cce0); text-decoration: none; }
+  button.cancel { border: 0; background: transparent; font: inherit; }
+  .cancel:hover { color: white; text-decoration: underline; }
+  strong { display: block; font: 14px/1.5 monospace; color: var(--violet-fg, #b7a6ff); }
 </style>
+{% macro brand() %}
+  <div class="axonos-landing-bg" aria-hidden="true">
+    <div class="axonos-landing-bg__glow"></div>
+    <div class="axonos-landing-bg__grid"></div>
+  </div>
+  <div class="axonos-topbar__brand">
+    <img class="axonos-topbar__logo" src="/axon-x.png" alt="" height="26">
+    <span class="axonos-main-title">Axon<span class="axonos-highlight">OS</span></span>
+  </div>
+{% endmacro %}

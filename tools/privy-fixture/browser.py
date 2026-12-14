@@ -1,6 +1,7 @@
 """Offline HTTPS browser fixture. All hostnames resolve inside the internal Compose network."""
 import base64
 import hashlib
+import hmac
 import json
 import os
 import socket
@@ -13,13 +14,14 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock, patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import jwt
 import requests
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization as ser
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from issuer import server as issuer
 from eth_account import Account
 from eth_account.messages import encode_defunct, encode_typed_data
 from eth_utils import keccak
@@ -178,6 +180,11 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self):
         host, path = self.headers["Host"], urlsplit(self.path).path
         if host == 'axon.invalid':
+            if not self.server.ssl_only or gate.vault_proxy.is_target(self.path):
+                self.headers['X-Forwarded-Proto'] = 'https'
+                self.headers['X-Forwarded-For'] = '192.0.2.1'
+            if gate.vault_proxy.is_target(self.path):
+                return gate.vault_proxy.forward(self, self.path, privy=gate._privy_issuer_enabled())
             if path in ASSETS:
                 return self.reply(Path(path.lstrip('/')).read_bytes(), ASSETS[path])
             if path == '/account/account.js':
@@ -231,10 +238,43 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = dispatch
 
 
+def serve_issuer(cert, tls):
+    from werkzeug.serving import make_server
+    import logging
+    logging.getLogger('werkzeug').setLevel(logging.ERROR)
+    proxy = gate.vault_proxy
+    proxy.EDGE = '127.0.0.1'
+    proxy.CA_FILE = Path('/tmp/ca.crt')
+    proxy.CA_FILE.write_bytes(cert.public_bytes(ser.Encoding.PEM))
+    proxy.PROXY_IP_FILE = Path('/tmp/peer')
+    proxy.PROXY_IP_FILE.write_text(socket.gethostbyname('chromium'))
+    conn = gate._auth_pg_get_connection()
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        cur.execute(Path('issuer/session.sql').read_text())
+        cur.execute("CREATE ROLE vault_test LOGIN IN ROLE axonvault_lookup")
+        cur.execute("SET ROLE vault_test")
+        cur.execute("SELECT current_user, has_table_privilege(current_user,'axonvault_identity.privy_logins','SELECT')")
+        assert cur.fetchone() == ('vault_test', False)
+    conn.close()
+    # Generate disposable materials in the fixture's tmpfs only.
+    os.environ.update(AXON_VAULT_ORIGIN=ORIGIN, AXON_VAULT_CODES_DB='/tmp/grants.sqlite',
+                      AXON_VAULT_SIGNING_KEY='/tmp/issuer.pem', AXON_VAULT_SUBJECT_KEY='/tmp/subject',
+                      AXON_VAULT_LOOKUP_DSN='/tmp/dsn', AXON_PILOT_SUBJECTS='/tmp/pilots')
+    Path('/tmp/dsn').write_text('postgresql://vault_test@pg/fixture')
+    Path('/tmp/issuer.pem').write_bytes(issuer_key.private_bytes(
+        ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
+    Path('/tmp/subject').write_bytes(subject_key)
+    Path('/tmp/pilots').write_text(json.dumps([expected_sub, external_sub]))
+    server = make_server('127.0.0.1', 8443, issuer.create_app(), ssl_context=tls)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
 def serve():
     now = datetime.now(timezone.utc)
     name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, 'axon.invalid')])
     cert = (x509.CertificateBuilder().issuer_name(name).subject_name(name).public_key(key.public_key())
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName('axon.invalid')]), False)
             .serial_number(1).not_valid_before(now-timedelta(minutes=2)).not_valid_after(now+timedelta(hours=1))
             .sign(key, hashes.SHA256()))
     path = Path('/tmp/fixture.pem')
@@ -243,17 +283,19 @@ def serve():
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(path)
     path.unlink()
-    server = ThreadingHTTPServer(('0.0.0.0', 8443), Handler)
+    serve_issuer(cert, tls)
+    server = ThreadingHTTPServer(('0.0.0.0', 8444), Handler)
     server.ssl_only = True
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 def chrome():
     driver = 'http://chromium:4444'
     host = socket.gethostbyname(socket.gethostname())
     hosts = ('axon.invalid', 'auth.privy.io', 'api.moonpay.com', 'checkout.stripe.com')
-    rules = ','.join('MAP '+h+' '+host+':8443' for h in hosts)
+    rules = ','.join('MAP '+h+' '+host+':8444' for h in hosts)
     pin = base64.b64encode(hashlib.sha256(public).digest()).decode()
     caps = {'browserName': 'chrome', 'goog:chromeOptions': {'args': [
         '--headless=new', '--ignore-certificate-errors-spki-list='+pin, '--host-resolver-rules='+rules]}}
@@ -295,14 +337,147 @@ def click(element):
     js("document.getElementById('%s').click()" % element)
 
 
-def login():
+def login(*, account_ui=True):
     wait("document.getElementById('email').offsetWidth>0")
     js("document.getElementById('email').value='one@example.invalid'")
     js("document.querySelector('#email-form button').click()")
     wait("document.getElementById('code').offsetWidth>0")
     js("document.getElementById('code').value='123456'")
     js("document.querySelector('#code-form button').click()")
-    wait("document.getElementById('balance').textContent.includes('credits available')")
+    if account_ui:
+        wait("document.getElementById('balance').textContent.includes('credits available')")
+    else:
+        wait("document.getElementById('approval')?.offsetWidth > 0")
+
+
+def test_sign_in_only():
+    post('/url', url=ORIGIN+'/vnc.html')
+    config = "fetch('/api/config', {cache:'no-store'}).then(r=>r.json())"
+    assert js(config)['account_sign_in'] is False
+    for path in ('/account/sign-in', '/api/auth/account'):
+        assert js(f"fetch('{path}').then(r=>r.status)") == 404
+    assert js("fetch('/api/auth/account',{method:'POST'}).then(r=>r.status)") == 404
+    def themed():
+        wait("document.querySelector('.axonos-topbar__logo')?.naturalWidth>0")
+        assert js("document.fonts.ready.then(fonts => [...fonts].some(f => f.family === 'Brutal' && f.status === 'loaded'))")
+        assert js("document.documentElement.scrollWidth <= innerWidth")
+
+    verifier = 'z'*64
+    client = 'io.axondao.axonlife.ios'
+    params = dict(client_id=client, redirect_uri=issuer.CALLBACK, response_type='code',
+                  resource=issuer.AUDIENCE, scope=issuer.SCOPE, state=uuid.uuid4().hex,
+                  code_challenge_method='S256', code_challenge=issuer.b64(issuer.digest(verifier)))
+    def authorize(**changes):
+        return '/oauth/authorize?' + urlencode({**params, **changes})
+
+    post('/url', url=ORIGIN+authorize(client_id='io.axondao.axonlife.android'))
+    themed()
+    assert js("document.querySelector('#privy-login button').offsetHeight >= 44 && !document.querySelector('details.wallet').open")
+    post('/window/rect', width=320, height=740)
+    js("document.querySelector('summary').click()")
+    assert js("document.querySelector('details.wallet').open && document.querySelector('#wallet').getBoundingClientRect().right <= innerWidth")
+    themed()
+    post('/window/rect', width=1366, height=768)
+    js("localStorage.setItem('axonos_last_wallet', 'remembered')")
+    external, _ = gate._issue_auth_token(external_wallet)
+    post('/cookie', cookie=dict(name=gate._auth_cookie_name(), value=external, path='/', secure=True, httpOnly=True))
+    def workspace_cookie():
+        response = requests.get(browser+'/cookie/'+gate._auth_cookie_name(), timeout=10)
+        response.raise_for_status()
+        return response.json()['value']['value']
+
+    assert js(f"fetch('{authorize(client_id='other')}').then(r=>r.status)") == 400
+    assert js("fetch('/oauth/authorize?resume=privy').then(r=>r.status)") == 403
+    with patch.dict(os.environ, AXON_PRIVY_UI_ENABLED='true', AXON_PRIVY_ENABLED='false'):
+        assert not js(config).get('account_sign_in')
+        assert js("fetch('/account/sign-in').then(r=>r.status)") == 404
+        assert not js("fetch('" + authorize() + "',{headers:{'X-AxonOS-Privy':'1'}})"
+                      ".then(r=>r.text()).then(t=>t.includes('privy-login'))")
+    def start_login():
+        post('/url', url=ORIGIN+authorize())
+        wait("document.querySelector('#privy-login button')?.offsetWidth>0")
+        js("document.querySelector('#privy-login button').click()")
+        wait("document.querySelector('#email')?.offsetWidth>0")
+
+    start_login()
+    with patch.dict(os.environ, X_CAPI_TRUSTED_PROXY_CIDRS='192.0.2.1/32'):
+        assert js("fetch('/api/auth/account').then(r=>r.status)") == 403
+    assert js("fetch('" + authorize() + "',{headers:{'X-Forwarded-Proto':'https'}}).then(r=>r.status)") == 403
+    assert js("fetch('/api/auth/account').then(r=>r.status)") == 200
+    print('PASS untrusted login proxy and duplicate OAuth scheme rejected')
+    assert js("""fetch('/api/auth/account',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'logout'})}).then(r=>r.status)""") == 403
+    conn = gate._auth_pg_get_connection()
+    with conn, conn.cursor() as cur:
+        cur.execute("UPDATE axonvault_identity.privy_logins SET expires=now()-interval '1 second'")
+    conn.close()
+    assert js("fetch('/account/sign-in').then(r=>r.status)") == 404
+    start_login()
+    assert js("document.getElementById('back').offsetWidth === 0")
+    login(account_ui=False)
+    themed()
+    assert js("document.querySelector('#approval [name=privy]').value") == '1'
+    assert js("fetch('/oauth/authorize?resume=privy').then(r=>r.status)") == 403
+    assert js("fetch('/account/sign-in').then(r=>r.status)") == 404
+    assert js("localStorage.getItem('axonos_last_wallet')") == 'remembered'
+    assert workspace_cookie() == external
+    assert gate._current_wallet_token_and_remaining(wallet, account=True)[0] is None
+    js("document.querySelector('#approval [value=allow]').click()")
+    wait("document.querySelector('#return')?.href")
+    themed()
+    result = parse_qs(urlsplit(js("document.querySelector('#return').href")).query)
+    assert result['state'] == [params['state']]
+    def redeem(value):
+        body = urlencode(dict(code_verifier=value,code=result['code'][0],client_id=client,
+                              grant_type='authorization_code', redirect_uri=issuer.CALLBACK))
+        return js("fetch('/oauth/token',{method:'POST',body:new URLSearchParams('"+body+"')}).then(r=>r.json())")
+    assert redeem('x'*64)['error'] == 'invalid_grant'
+    with patch.dict(os.environ, AXON_PRIVY_ENABLED='false'):
+        assert redeem(verifier)['error'] == 'invalid_grant'
+    token = redeem(verifier)['access_token']
+    claims = jwt.decode(token, issuer_key.public_key(), algorithms=['RS256'], audience=issuer.AUDIENCE, issuer=ORIGIN)
+    assert claims['sub'] == expected_sub and claims['scope'] == issuer.SCOPE and claims['client_id'] == client
+    assert redeem(verifier)['error'] == 'invalid_grant'
+    assert workspace_cookie() == external
+    print('PASS restricted login, independent wallet cookie, AxonLife consent, PKCE, rollback and replay')
+    os.environ['AXON_PRIVY_UI_ENABLED'] = 'true'
+    assert js(config)['account_sign_in'] is True
+    client = 'io.axondao.axonlife.android'
+    params.update(client_id=client, state=uuid.uuid4().hex)
+    start_login()
+    js("document.querySelector('[data-provider=google]').click()")
+    wait("document.querySelector('#approval [name=privy]')?.value === '1'")
+    assert workspace_cookie() == external
+    Path('/tmp/pilots').write_text(json.dumps([external_sub]))
+    assert js("""fetch('/oauth/authorize',{method:'POST',body:new URLSearchParams({
+        ticket:document.querySelector('[name=ticket]').value,privy:'1',decision:'allow'
+    })}).then(r=>r.status)""") == 403
+    Path('/tmp/pilots').write_text(json.dumps([expected_sub, external_sub]))
+    js("document.querySelector('#approval [value=allow]').click()")
+    wait("document.querySelector('#return')?.href")
+    result = parse_qs(urlsplit(js("document.querySelector('#return').href")).query)
+    assert result['state'] == [params['state']]
+    claims = jwt.decode(redeem(verifier)['access_token'], issuer_key.public_key(),
+                        algorithms=['RS256'], audience=issuer.AUDIENCE, issuer=ORIGIN)
+    assert claims['sub'] == expected_sub and claims['client_id'] == client
+    params['state'] = uuid.uuid4().hex
+    start_login()
+    login(account_ui=False)
+    js("document.querySelector('#approval [value=deny]').click()")
+    wait("document.querySelector('#return')?.href")
+    result = parse_qs(urlsplit(js("document.querySelector('#return').href")).query)
+    assert result == {'state': [params['state']], 'error': ['access_denied']}
+    assert workspace_cookie() == external
+    # The original Web3 cookie can still authorize independently.
+    post('/url', url=ORIGIN+authorize(state=uuid.uuid4().hex))
+    assert js("document.querySelector('strong').textContent") == external_wallet
+    js("document.querySelector('#approval [value=allow]').click()")
+    wait("document.querySelector('#return')?.href")
+    result = parse_qs(urlsplit(js("document.querySelector('#return').href")).query)
+    claims = jwt.decode(redeem(verifier)['access_token'], issuer_key.public_key(),
+                        algorithms=['RS256'], audience=issuer.AUDIENCE, issuer=ORIGIN)
+    assert claims['sub'] == external_sub and claims['sub'] != expected_sub
+    print('PASS expiry, Android Google return, pilot removal, denial and separate Web3 OAuth identity')
 
 
 def test_session():
@@ -376,6 +551,14 @@ def test_card():
             'AXON_PRIVY_ONRAMP': '', 'GATE_PORT': str(server.server_port),
     }), patch.object(backend.stripe_payments, '_client', return_value=provider):
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        with patch.dict(os.environ, AXON_PRIVY_UI_ENABLED='false'):
+            post('/refresh')
+            assert js("fetch('/account/sign-in').then(r=>r.status)") == 404
+            config = js("fetch('/api/config', {cache:'no-store'}).then(r=>r.json())")
+            assert config['card_payments_enabled'] and not config['account_sign_in']
+            assert js("!document.getElementById('card-form')")
+            assert not sessions.create.called
+            print('PASS enabling Stripe does not expose the account UI or start Checkout')
         post('/refresh')
         wait("document.getElementById('card-amount')?.offsetWidth > 0")
         assert js("document.getElementById('funding').hidden && document.getElementById('reauth').hidden")
@@ -446,10 +629,21 @@ def test_denials():
     print('PASS rejected invalid token claims, ambiguous wallets, imports and replayed proof')
 
 
-serve()
+issuer_key = rsa.generate_private_key(65537, 2048)
+subject_key = os.urandom(32)
+expected_sub = issuer.b64(hmac.digest(subject_key, (ORIGIN + chr(0) + wallet).encode(), 'sha256'))
+external_wallet = Account.create().address.lower()
+external_sub = issuer.b64(hmac.digest(subject_key, (ORIGIN + chr(0) + external_wallet).encode(), 'sha256'))
+server = serve()
 browser = chrome()
 try:
     post('/window/rect', width=1366, height=768)
+    # Emulate TLS termination at the one trusted reverse proxy.
+    server.ssl_only = False
+    os.environ.update(X_CAPI_TRUSTED_PROXY_HOPS='1',
+                      X_CAPI_TRUSTED_PROXY_CIDRS=socket.gethostbyname('chromium')+'/32')
+    test_sign_in_only()
+    server.ssl_only = True
     post('/url', url=ORIGIN+'/account/sign-in')
     wait("document.querySelector('#email').offsetWidth > 0")
     wait("document.querySelector('.axonos-topbar__logo').naturalWidth > 0")

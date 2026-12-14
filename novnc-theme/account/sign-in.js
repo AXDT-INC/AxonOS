@@ -3,6 +3,8 @@ import Privy from '@privy-io/js-sdk-core';
 const byId = id => document.getElementById(id);
 const status = byId('status');
 const choices = byId('choices');
+const axonLifeFlow = document.body.dataset.axonlifeFlow;
+if (axonLifeFlow) document.querySelector('#entry h1').textContent = 'Sign in to AxonLife';
 const loginOptions = { embedded: {
     ethereum: { createOnLogin: 'off' },
     solana: { createOnLogin: 'off' },
@@ -10,6 +12,8 @@ const loginOptions = { embedded: {
 const callback = new URL(location.href);
 const provider = sessionStorage.getItem('axonos:provider');
 const returning = callback.searchParams.has('privy_oauth_state');
+const expectedFlow = sessionStorage.getItem('axonos:login-flow');
+sessionStorage.removeItem('axonos:login-flow');
 history.replaceState(null, '', '/account/sign-in');
 
 // Persist only the SDK's pre-redirect state in this tab. Keep the provider's
@@ -86,7 +90,13 @@ async function exchange(result) {
     const signature = await provider.request({ method: 'personal_sign',
         params: [hex(new TextEncoder().encode(challenge)), next] });
     const login = await account({ access_token: await sdk.getAccessToken(),
-        identity_token: await sdk.getIdentityToken(), message: challenge, signature });
+        identity_token: await sdk.getIdentityToken(), message: challenge, signature,
+        ...(axonLifeFlow ? { axonlife_flow: axonLifeFlow } : {}) });
+    if (axonLifeFlow) {
+        if (login.axonlife !== true) throw new Error();
+        location.replace('/oauth/authorize?resume=privy');
+        return;
+    }
     if (login.wallet_address !== next) throw new Error();
     signer = provider;
     address = next;
@@ -349,6 +359,7 @@ function setupProviders() {
             const { url } = await sdk.auth.oauth.generateURL(method, location.origin + '/account/sign-in');
             sessionStorage.setItem(flowKey, JSON.stringify([...storage].filter(([key]) => oauthKeys.includes(key))));
             sessionStorage.setItem('axonos:provider', method);
+            sessionStorage.setItem('axonos:login-flow', axonLifeFlow);
             location.assign(url);
         });
     }
@@ -389,6 +400,7 @@ byId('logout').onclick = () => run(async () => {
 });
 
 run(async () => {
+    if (returning && expectedFlow !== axonLifeFlow) throw new Error('Sign-in flow changed');
     session = await account();
     await sdk.initialize();
     setupProviders();

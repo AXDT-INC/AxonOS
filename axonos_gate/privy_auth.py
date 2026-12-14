@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import time
 from functools import lru_cache
 from http.cookies import CookieError, SimpleCookie
@@ -16,6 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 PAGE = Path(__file__).with_name("privy_login.html")
 PROVIDERS = {"email", "google_oauth", "apple_oauth"}
+LOGIN_COOKIE = "__Host-axonlife-login"
 
 
 @lru_cache(maxsize=1)
@@ -37,6 +39,30 @@ def app_id():
     except (TypeError, ValueError, UnsupportedAlgorithm):
         return None
     return app
+
+
+def ui_enabled():
+    """Control AxonOS workspace entry and purchases independently of authentication."""
+    return os.getenv("AXON_PRIVY_UI_ENABLED") == "true"
+
+
+def pending_login(jar, connect):
+    if LOGIN_COOKIE not in jar:
+        return None
+    value = jar[LOGIN_COOKIE].value
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", value):
+        return None
+    handle = hashlib.sha256(value.encode("ascii")).digest()
+    conn = connect()
+    if not conn:
+        raise RuntimeError
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("""SELECT 1 FROM axonvault_identity.privy_logins
+                           WHERE handle=%s AND wallet IS NULL AND expires>statement_timestamp()""", (handle,))
+            return handle if cur.fetchone() else None
+    finally:
+        conn.close()
 
 
 def verify(payload, app):
@@ -211,9 +237,20 @@ def handle(handler, *, connect, issue, cookie_name, cookie, clear_cookie, ttl, c
     if (not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]+)?", origin)
             or headers.get_all("Host") != [origin[8:]] or not handler._request_https()):
         return reply(403, {"error": "HTTPS origin required"})
+    try:
+        jar = SimpleCookie(headers.get("Cookie", ""))
+    except CookieError:
+        return reply(400, {"error": "Invalid cookie"})
+    try:
+        flow = pending_login(jar, connect)
+    except Exception:
+        return reply(503, {"error": "Sign-in unavailable"})
+    if not flow and not ui_enabled():
+        return reply(404, {"error": "Unavailable"})
     if handler.command == "GET" and handler.path.split("?", 1)[0] == "/account/sign-in":
         try:
             page = PAGE.read_bytes().replace(b"__PRIVY_APP_ID__", app.encode("ascii"))
+            page = page.replace(b"__AXONLIFE_FLOW__", flow.hex().encode("ascii") if flow else b"")
         except OSError:
             return reply(503, {"error": "Account page unavailable"})
         handler.send_response(200)
@@ -231,10 +268,8 @@ def handle(handler, *, connect, issue, cookie_name, cookie, clear_cookie, ttl, c
 
     if handler.path != "/api/auth/account":
         return reply(400, {"error": "Unexpected request target"})
-    try:
-        jar = SimpleCookie(headers.get("Cookie", ""))
-    except CookieError:
-        return reply(400, {"error": "Invalid cookie"})
+    if flow and handler.command == "GET":
+        return reply(200, {"authenticated": False})
     token = jar[cookie_name].value if cookie_name in jar else ""
     data = None
     if handler.command == "POST":
@@ -244,8 +279,10 @@ def handle(handler, *, connect, issue, cookie_name, cookie, clear_cookie, ttl, c
         if limiter is not None and not limiter.allow("account:" + client_ip):
             return reply(429, {"error": "Try again later"})
         data, error = handler._read_bounded_json_body(16384, read_timeout_seconds=3)
-        if error:
+        if error or not isinstance(data, dict):
             return reply(413 if error == "too_large" else 400, {"error": "Invalid request"})
+        if flow and data.pop("axonlife_flow", None) != flow.hex():
+            return reply(403, {"error": "Start sign-in again in AxonLife"})
         if set(data) == {"access_token", "identity_token", "message", "signature"}:
             try:
                 subject, wallet, remaining = verify(data, app)
@@ -262,13 +299,27 @@ def handle(handler, *, connect, issue, cookie_name, cookie, clear_cookie, ttl, c
                 with conn, conn.cursor() as cur:
                     if not bind(cur, subject, wallet):
                         return reply(409, {"error": "Account binding changed"})
+                    if flow:
+                        # Rotate the browser handle and consume the proof exactly
+                        # once. An AxonLife login never issues an AxonOS token.
+                        proof = secrets.token_urlsafe(32)
+                        cur.execute("""UPDATE axonvault_identity.privy_logins
+                            SET handle=%s, wallet=%s, expires=LEAST(expires,statement_timestamp()+%s*interval '1 second')
+                            WHERE handle=%s AND wallet IS NULL AND expires>statement_timestamp()""",
+                            (hashlib.sha256(proof.encode("ascii")).digest(), wallet, remaining, flow))
+                        if cur.rowcount != 1:
+                            conn.rollback()
+                            return reply(409, {"error": "Start sign-in again in AxonLife"})
+                if flow:
+                    return reply(200, {"axonlife": True},
+                                 f"{LOGIN_COOKIE}={proof}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=300")
                 bearer, lifetime = issue(wallet, custom_ttl=min(ttl, remaining), account=True)
             except Exception:
                 return reply(503, {"error": "Session unavailable"})
             finally:
                 conn.close()
             return reply(200, {"authenticated": True, "wallet_address": wallet}, cookie(bearer, lifetime))
-        if data.get("action") not in ("logout", "start", "cancel", "prepare", "finish"):
+        if flow or data.get("action") not in ("logout", "start", "cancel", "prepare", "finish"):
             return reply(400, {"error": "Invalid request"})
 
     if not re.fullmatch(r"p\.[A-Za-z0-9_-]{43}", token):

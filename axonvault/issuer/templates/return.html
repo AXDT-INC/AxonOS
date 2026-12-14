@@ -8,8 +8,10 @@
 </head>
 <body>
   <main>
+    {% from "mobile-style.html" import brand with context %}
+    {{ brand() }}
     <h1>Return to AxonLife</h1>
-    <a id="return" href="{{ callback }}" rel="noreferrer">Open the app</a>
+    <a class="axonos-cta axonos-cta--primary" id="return" href="{{ callback }}" rel="noreferrer">Open AxonLife</a>
   </main>
 </body>
 </html>

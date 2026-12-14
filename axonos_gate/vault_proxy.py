@@ -56,7 +56,7 @@ def _read_body(handler, length):
     return bytes(body)
 
 
-def forward(handler, target):
+def forward(handler, target, *, privy=False):
     if not CA_FILE.is_file():
         return _reply(handler, 404)
     origin = urlsplit(os.getenv("AXON_VAULT_ORIGIN", "https://app.axonos.io"))
@@ -84,6 +84,10 @@ def forward(handler, target):
             or not target.isascii() or "#" in target or headers.get_all("Transfer-Encoding")):
         return _reply(handler, 400)
     passed = {"Host": origin.netloc}
+    # Only the gate may advertise the login option. Never forward this header
+    # from the caller, or arbitrary upstream cookies to the browser.
+    if privy and path in ("/oauth/authorize", "/oauth/token"):
+        passed["X-AxonOS-Privy"] = "1"
     for name in ("Authorization", "Cookie", "Content-Type", "Origin"):
         values = headers.get_all(name, [])
         if len(values) > 1:
@@ -119,6 +123,10 @@ def forward(handler, target):
                     "Content-Type", "Location", "Content-Security-Policy", "Referrer-Policy",
                     "X-Frame-Options", "X-Content-Type-Options", "WWW-Authenticate", "Retry-After",
                 ) if name in upstream.headers]
+                if privy and path == "/oauth/authorize" and method == "POST":
+                    value = upstream.headers.get("Set-Cookie", "")
+                    if value.startswith("__Host-axonlife-login="):
+                        response_headers.append(("Set-Cookie", value))
             finally:
                 upstream.close()
     except (OSError, urllib3.exceptions.HTTPError, ValueError):

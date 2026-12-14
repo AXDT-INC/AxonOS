@@ -748,6 +748,14 @@ def _auth_cookie_secure() -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
+def _privy_issuer_enabled():
+    if os.getenv("AXON_PRIVY_ENABLED") != "true" or not _auth_cookie_secure():
+        return False
+    import privy_auth
+    return bool(privy_auth.app_id() and os.getenv("AXGT_PUBLIC_BASE_URL", "").rstrip("/")
+                == os.getenv("AXON_VAULT_ORIGIN", "https://app.axonos.io"))
+
+
 def _build_auth_cookie(token: str, max_age_seconds: int) -> str:
     name = _auth_cookie_name()
     secure_flag = "Secure; " if _auth_cookie_secure() else ""
@@ -1334,7 +1342,8 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
             target = handoff_http.raw_request_target(getattr(self, "requestline", ""))
             if vault_proxy.is_target(target) or vault_proxy.is_target(self.path):
                 self._vault_response = True
-                vault_proxy.forward(self, target)
+                privy = target.partition("?")[0] in ("/oauth/authorize", "/oauth/token") and _privy_issuer_enabled()
+                vault_proxy.forward(self, target, privy=privy)
                 return False
             if handoff_http.is_handoff_target(target) or handoff_http.is_handoff_target(self.path):
                 self._handoff_raw_target = target
@@ -1945,7 +1954,7 @@ class AxonOSProxyRequestHandler(websockify.websocketproxy.ProxyRequestHandler):
                 )
             if os.getenv("AXON_PRIVY_ENABLED") == "true" and _auth_cookie_secure():
                 import privy_auth
-                payload["account_sign_in"] = bool(privy_auth.app_id())
+                payload["account_sign_in"] = privy_auth.ui_enabled() and bool(privy_auth.app_id())
             return self._send_json(200, payload)
 
         if request_path == '/api/discount/quote':

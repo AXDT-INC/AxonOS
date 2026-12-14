@@ -33,6 +33,7 @@ WALLET_FIELDS = ("address", "client_id", "resource", "scope")
 CHALLENGE_SECONDS = 180
 CHALLENGES_PER_WALLET = 6
 CHALLENGES_PER_MINUTE = 120
+LOGIN_COOKIE = "__Host-axonlife-login"
 
 
 def b64(data):
@@ -136,7 +137,9 @@ def create_app():
             "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; "
             f"form-action 'self' io.axondao.axonlife.oauth:; connect-src 'self'; {scripts}")
         if "style_nonce" in g:
-            response.headers["Content-Security-Policy"] += f"; style-src 'nonce-{g.style_nonce}'"
+            response.headers["Content-Security-Policy"] += (
+                f"; style-src 'nonce-{g.style_nonce}'; img-src {origin}/axon-x.png"
+                f"; font-src {origin}/app/fonts/BrutalType-ExtraBold.woff2")
         return response
 
     def fields(data, required, optional=()):
@@ -177,6 +180,10 @@ def create_app():
     def invalid(_):
         return jsonify(error="invalid_request"), 400
 
+    @app.errorhandler(psycopg2.Error)
+    def lookup_unavailable(_):
+        return jsonify(error="temporarily_unavailable"), 503
+
     @app.get("/.well-known/oauth-authorization-server")
     def metadata():
         return jsonify(issuer=origin, authorization_endpoint=origin + "/oauth/authorize",
@@ -190,51 +197,104 @@ def create_app():
     def jwks():
         return jsonify(keys=[jwk])
 
-    @app.get("/oauth/authorize")
-    def authorize():
-        p = fields(request.args, ("response_type", "client_id", "redirect_uri", "resource",
-                                  "scope", "code_challenge_method", "code_challenge", "state"))
+    def privy_available():
+        # Set by the trusted gate proxy, which discards caller-supplied headers.
+        return request.headers.get("X-AxonOS-Privy") == "1"
+
+    def login_browser():
+        values = request.cookies.getlist(LOGIN_COOKIE)
+        if not privy_available() or len(values) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{43}", values[0]):
+            abort(403)
+        return digest(values[0])
+
+    def authorization_params(data):
+        p = fields(data, ("response_type", "client_id", "redirect_uri", "resource",
+                          "scope", "code_challenge_method", "code_challenge", "state"))
         if (p["client_id"] not in CLIENTS or p["redirect_uri"] != CALLBACK or
                 p["response_type"] != "code" or p["code_challenge_method"] != "S256" or
                 p["scope"] != SCOPE or p["resource"] != AUDIENCE or
                 not re.fullmatch(r"[A-Za-z0-9_-]{43}", p["code_challenge"]) or
                 not re.fullmatch(r"[A-Za-z0-9._~-]{16,256}", p["state"])):
             abort(400)
-        address = wallet()
+        return p
+
+    @app.get("/oauth/authorize")
+    def authorize():
+        resume = request.query_string == b"resume=privy"
+        now = int(time.time())
+        deadline = now + 300
+        if resume:
+            handle = login_browser()
+            with closing(psycopg2.connect(dsn, connect_timeout=3)) as conn, conn, conn.cursor() as cur:
+                cur.execute("SELECT * FROM axonvault_identity.take_privy(%s)", (handle,))
+                row = cur.fetchone()
+            if not row:
+                abort(403)
+            address, client, challenge, state, deadline = row
+            p = dict(client_id=client, code_challenge=challenge, state=state)
+            # Distinguish this grant from a wallet-cookie grant through redemption.
+            browser = b"P" + handle
+        else:
+            p = authorization_params(request.args)
+            address = wallet()
+            if address:
+                browser = digest(request.cookies[cookie_name])
         ticket = None
         if address:
             sub = subject(address)
             if not pilot_allowed(sub):
                 return jsonify(error="access_denied"), 403
             ticket = secrets.token_urlsafe(32)
-            now = int(time.time())
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute("DELETE FROM grants WHERE expires <= ?", (now,))
                 db.execute("INSERT INTO grants VALUES (?,?,?,?,?,?,?,NULL)",
-                           (digest(ticket), digest(request.cookies[cookie_name]), sub, p["client_id"], p["code_challenge"],
-                            p["state"], now + 300))
+                           (digest(ticket), browser, sub, p["client_id"], p["code_challenge"],
+                            p["state"], deadline))
         g.style_nonce = secrets.token_urlsafe(24)
         g.nonce = secrets.token_urlsafe(24)
         cancel = CALLBACK + "?" + urlencode({"error": "access_denied", "state": p["state"]})
         return render_template("authorize.html", address=address, ticket=ticket, nonce=g.nonce,
-                               cancel=cancel, platform=CLIENTS[p["client_id"]])
+                               cancel=cancel, platform=CLIENTS[p["client_id"]], resumed=resume,
+                               login_params=p if not resume and privy_available() else None)
 
     @app.post("/oauth/authorize")
     def decide():
         if request.headers.get("Origin") != origin:
             abort(403)
-        p = fields(request.form, ("ticket", "decision"), ("return_mode",))
+        if "response_type" in request.form:
+            if not privy_available():
+                abort(403)
+            params = authorization_params(request.form)
+            handle = secrets.token_urlsafe(32)
+            with closing(psycopg2.connect(dsn, connect_timeout=3)) as conn, conn, conn.cursor() as cur:
+                cur.execute("SELECT axonvault_identity.begin_privy(%s,%s,%s,%s)",
+                            (digest(handle), params["client_id"], params["code_challenge"], params["state"]))
+            response = redirect("/account/sign-in", 303)
+            response.set_cookie(LOGIN_COOKIE, handle, secure=True, httponly=True, samesite="Lax", max_age=300)
+            return response
+        p = fields(request.form, ("ticket", "decision"), ("return_mode", "privy"))
         if (p["decision"] not in {"allow", "deny"} or p.get("return_mode", "redirect") not in {"redirect", "link"}
+                or p.get("privy", "1") != "1"
                 or not re.fullmatch(r"[\w-]{43}", p["ticket"], re.ASCII)):
             abort(400)
-        address = wallet()
-        if not address:
-            abort(401)
-        if p["decision"] == "allow" and not pilot_allowed(subject(address)):
-            return jsonify(error="access_denied"), 403
         now = int(time.time())
         code = secrets.token_urlsafe(32)
-        lookup = (digest(p["ticket"]), digest(request.cookies[cookie_name]), subject(address), now)
+        if "privy" in p:
+            browser = b"P" + login_browser()
+            with closing(sqlite3.connect(database)) as db:
+                row = db.execute("SELECT subject FROM grants WHERE ticket=? AND browser=? AND expires>? AND code IS NULL",
+                                 (digest(p["ticket"]), browser, now)).fetchone()
+            if not row:
+                abort(400)
+            sub = row[0]
+        else:
+            address = wallet()
+            if not address:
+                abort(401)
+            browser, sub = digest(request.cookies[cookie_name]), subject(address)
+        if p["decision"] == "allow" and not pilot_allowed(sub):
+            return jsonify(error="access_denied"), 403
+        lookup = (digest(p["ticket"]), browser, sub, now)
         where = " WHERE ticket=? AND browser=? AND subject=? AND expires>? AND code IS NULL RETURNING state"
         with closing(sqlite3.connect(database)) as db, db:
             if p["decision"] == "allow":
@@ -251,8 +311,12 @@ def create_app():
         # The browser response gives that gesture a first-party, no-store page.
         if p.get("return_mode") == "link":
             g.style_nonce = secrets.token_urlsafe(24)
-            return render_template("return.html", callback=callback)
-        return redirect(callback, 303)
+            response = app.make_response(render_template("return.html", callback=callback))
+        else:
+            response = redirect(callback, 303)
+        if "privy" in p:
+            response.delete_cookie(LOGIN_COOKIE, secure=True, httponly=True, samesite="Lax")
+        return response
 
     @app.post("/oauth/wallet/challenge")
     def wallet_challenge():
@@ -332,8 +396,9 @@ def create_app():
         now = int(time.time())
         with closing(sqlite3.connect(database)) as db, db:
             row = db.execute("""DELETE FROM grants WHERE code=? AND client=? AND challenge=?
-                                AND expires>? RETURNING subject""",
-                             (digest(p["code"]), p["client_id"], b64(digest(p["code_verifier"])), now)).fetchone()
+                                AND expires>? AND (length(browser)=32 OR ?) RETURNING subject""",
+                             (digest(p["code"]), p["client_id"], b64(digest(p["code_verifier"])), now,
+                              privy_available())).fetchone()
             if not row:
                 return jsonify(error="invalid_grant"), 400
             if not pilot_allowed(row[0]):

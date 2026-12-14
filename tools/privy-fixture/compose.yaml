@@ -25,6 +25,9 @@ services:
     working_dir: /fixture
     volumes:
       - ./browser.py:/fixture/browser.py:ro
+      - ../../axonvault/issuer/server.py:/fixture/issuer/server.py:ro
+      - ../../axonvault/issuer/session.sql:/fixture/issuer/session.sql:ro
+      - ../../axonvault/issuer/templates:/fixture/issuer/templates:ro
       - ../../axonos_gate:/repo/axonos_gate:ro
       - ../../novnc-theme/axonos-theme.css:/fixture/app/styles/axonos-theme.css:ro
       - ../../novnc-theme/app/fonts:/fixture/app/fonts:ro

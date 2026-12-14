@@ -666,12 +666,27 @@ Context: a demo from a far region over a screen-share call saw the viewer reconn
 
 Keep Privy for sign-in and account identity. Use the existing Stripe Checkout
 and credit ledger for USD purchases. See [the setup and rollback guide](docs/PRIVY.md).
-Leave production settings unchanged and keep `AXON_PRIVY_ONRAMP` off.
+Keep the public AxonOS account UI, Stripe and `AXON_PRIVY_ONRAMP` off for
+the AxonLife pilot.
 
 - [x] Verify sign-in with a Privy development test account, repeat sign-in
       and an expired zero-value Base Sepolia signature. No transaction was sent.
 - [x] Exercise account-bound Checkout, webhook replay, wallet isolation and
       interrupted x402 settlement in isolated Compose fixtures with simulated providers.
+- [x] Exercise AxonLife OAuth/S256 PKCE in isolated Chromium with simulated
+      Privy sign-in, the existing issuer, both native client IDs and a separate
+      browser cookie. Keep Stripe and workspace controls in AxonOS.
+- [x] Hot patch the pilot issuer and both gate listeners with the matching
+      database migration. Verify the issuer's signing keys, both wallet
+      authorization pages, the served browser bundle and hidden workspace UI.
+- [x] Confirm the themed chooser and the Google and email form through the
+      public HTTPS pilot URL. This check stopped before authentication.
+- [ ] Verify real email and Google callbacks on iOS and Android, pilot denial,
+      expiry and unchanged Web3 sessions. Confirm the intended registration
+      policy in Privy separately from the pilot roster for OAuth access.
+- [ ] Package both the issuer and gate before replacing patched containers.
+      Verify that each replacement uses the same issuer identity, pilot roster
+      and restricted Privy settings. Rehearse rollback in staging.
 - [ ] Validate real email delivery and Google sign-in with a disposable account.
       Check that Privy returns the same identity and embedded wallet on a fresh
       device after recovery. Confirm an independent Web3 account stays separate.

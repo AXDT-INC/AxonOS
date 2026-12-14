@@ -4,39 +4,61 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {% include "mobile-style.html" %}
-  <title>AxonOS wallet sign-in</title>
+  <title>Sign in to AxonLife</title>
 </head>
 <body>
 <main>
-  <h1>Sign in to AxonLife for {{ platform }}</h1>
+  {% from "mobile-style.html" import brand with context %}
+  {{ brand() }}
+  <h1>Sign in to AxonLife</h1>
   {% if address %}
-  <p>Continue with your AxonOS wallet <strong>{{ address }}</strong>?</p>
-  <p>AxonLife will receive access to your private sync account. You choose activity and sleep permissions separately in the app.</p>
+  {% if resumed %}
+  <p>Continue with the account you just verified?</p>
+  {% else %}
+  <p>Continue with this AxonOS wallet?<strong>{{ address }}</strong></p>
+  {% endif %}
+  <p>AxonLife for {{ platform }} will access your private sync account. You choose activity and sleep permissions separately in the app.</p>
   <form id="approval" action="/oauth/authorize" method="post">
     <input type="hidden" name="ticket" value="{{ ticket }}">
+    {% if resumed %}<input type="hidden" name="privy" value="1">{% endif %}
     <input type="hidden" name="return_mode" value="link">
-    <button type="submit" name="decision" value="allow">Continue</button>
-    <button type="submit" name="decision" value="deny">Cancel</button>
+    <button class="axonos-cta axonos-cta--primary" type="submit" name="decision" value="allow">Continue to AxonLife</button>
+    <button class="axonos-cta axonos-cta--ghost" type="submit" name="decision" value="deny">Cancel</button>
   </form>
   {% else %}
-  <p>Use your existing AxonOS wallet. Sign the one-time message to prove ownership.</p>
-  <p><button id="connect" type="button" hidden>Connect wallet</button></p>
-  <p>You can also <a href="/" target="_blank" rel="noopener noreferrer">sign in on AxonOS</a>, then <a href="">reload this page</a>.</p>
-  <details>
-    <summary>Sign the message in a separate wallet</summary>
+  <p>Continue to the {{ platform }} app.</p>
+  {% endif %}
+  {% if login_params %}
+  <form action="/oauth/authorize" method="post" id="privy-login">
+    {% for name, value in login_params.items() %}
+    <input type="hidden" name="{{ name }}" value="{{ value }}">
+    {% endfor %}
+    {% if address %}
+    <button type="submit" class="cancel">Use Google or email instead</button>
+    {% else %}
+    <button class="axonos-cta axonos-cta--primary" type="submit">Continue with Google or email</button>
+    {% endif %}
+  </form>
+  {% endif %}
+  {% if not address %}
+  <details class="wallet">
+    <summary class="axonos-cta axonos-cta--ghost">Use an AxonOS wallet</summary>
+    <p>Sign a one-time message to verify your wallet.</p>
+    <button class="axonos-cta axonos-cta--primary" id="connect" type="button" hidden>Connect wallet</button>
+    <p>Already signed in? <a href="">Reload this page</a> or open <a href="/" target="_blank" rel="noopener noreferrer">AxonOS wallet sign-in</a>.</p>
     <form id="start">
       <label>Public wallet address <input id="wallet" required pattern="0x[0-9A-Fa-f]{40}" autocomplete="off"></label>
-      <button>Get sign-in message</button>
+      <button class="axonos-cta axonos-cta--ghost">Get sign-in message</button>
     </form>
     <form id="finish" hidden>
       <p>Sign this exact message using personal_sign in your wallet.</p>
       <pre id="message"></pre>
       <label>One-time signature <input id="signature" required autocomplete="off" spellcheck="false"></label>
-      <button>Verify wallet</button>
+      <button class="axonos-cta axonos-cta--primary">Verify wallet</button>
     </form>
+    <p role="status" id="status"></p>
   </details>
-  <p role="status" id="status"></p>
-  <p><a href="{{ cancel }}">Cancel and return to AxonLife</a></p>
+  <a class="cancel" href="{{ cancel }}">Cancel and return to AxonLife</a>
   <script nonce="{{ nonce }}">
     const byId = id => document.getElementById(id);
     let address, message;
