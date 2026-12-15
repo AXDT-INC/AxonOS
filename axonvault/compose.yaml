@@ -22,6 +22,7 @@ services:
     build: ./issuer
     environment:
       AXON_VAULT_ORIGIN: ${AXON_VAULT_ORIGIN:?Set the public HTTPS origin}
+      AXON_VAULT_ACCESS_MODE:
       AXON_VAULT_SIGNING_KEY: /run/issuer/signing.pem
       AXON_VAULT_SUBJECT_KEY: /run/issuer/subject.key
       AXON_VAULT_LOOKUP_DSN: /run/issuer/lookup.dsn
@@ -38,6 +39,7 @@ services:
     build: .
     environment:
       AXON_SERVICE_MODE: secure
+      AXON_VAULT_ACCESS_MODE:
       AXON_LISTEN: 0.0.0.0
       AXON_OIDC_ISSUER: ${AXON_VAULT_ORIGIN}
       AXON_OIDC_AUDIENCE: urn:axonlife:private-sync

@@ -14,11 +14,18 @@ Supply these values through a private operator environment. Run the shell fragme
 |---|---|
 | `VAULT_PROJECT`, `GATE`, `WALLET_DB` | Stable vault Compose project name and the intended running gate and wallet PostgreSQL container names or IDs. |
 | `AXON_VAULT_ORIGIN`, `AXON_VAULT_DOMAIN` | `https://app.axonos.io` and `app.axonos.io` for the supplied profiles. |
+| `AXON_VAULT_ACCESS_MODE` | Shared by the OAuth issuer and Vault. The production default, `pilot`, requires a valid roster. Select `public` explicitly to allow any authenticated, non-guest identity to enroll its own device and account. |
 | `AXON_VAULT_CONFIG_DIR` | Absolute, private directory outside both checkouts, readable by the provisioning operator. |
 | `AXON_VAULT_FRONT_NETWORK`, `AXON_VAULT_IDENTITY_NETWORK` | Two distinct dedicated internal bridge networks. The front joins the gate and edge. The identity network joins the issuer and wallet database. |
 | `AXON_VAULT_RECORDS_VOLUME`, `AXON_VAULT_CHECKPOINT_VOLUME`, `AXON_VAULT_GRANTS_VOLUME` | Three distinct external volume names. Select the reviewed existing volumes for a migration. Compose refuses missing external volumes. |
 | `AXON_SNAPSHOT_DAYS`, `AXON_RECEIPT_DAYS` | Approved retention periods for records and receipts. Match the terms shown to users. |
 | `AXGT_AUTH_COOKIE_NAME` | Set to the gate's cookie name if it differs from the default `axgt_auth_token`. |
+
+## Vault enrollment
+
+For an enrollment policy change, recreate the issuer and Vault with the same mode and retain their volumes, issuer identity and roster. Refresh the private edge's upstream connections after service recreation. To return to pilot access, refresh the intended roster first and recreate both services in `pilot` mode. They recheck eligibility when redeeming grants and using device sessions. Newly excluded users lose access and their stored records survive the switch.
+
+Public enrollment has the same limit of 256 accounts per Vault database. At capacity, new enrollments receive HTTP 429. Existing accounts can still sign in, subject to session limits. Each verified identity can claim a slot. Review enrollment abuse and load before raising this limit because identity state is serialized into a single SQLite row. AxonOS workspace admission is configured separately.
 
 ## Prepare private resources
 

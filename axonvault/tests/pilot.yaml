@@ -11,5 +11,6 @@ services:
     entrypoint: ["/usr/bin/python3", "-B", "/tests/pilot.py"]
     volumes:
       - ${AXON_VAULT_CONFIG_DIR}/pilot:/roster
+      - ${AXON_VAULT_CONFIG_DIR}/client:/client
       - ${AXON_VAULT_CONFIG_DIR}/issuer/subject.key:/fixture/subject.key:ro
       - ./issuer/pilot_roster.py:/fixture/pilot_roster.py:ro

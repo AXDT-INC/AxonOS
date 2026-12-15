@@ -130,13 +130,19 @@ export function storageSettings(env, settings = issuerSettings(env)) {
 
 export function configure(env) {
   if (env.AXON_SERVICE_MODE === 'development') {
-    if (Object.keys(env).some(k => /^AXON_(OIDC_|TLS_|DOMAIN$|RECIPIENT$)/.test(k))) throw new Error('Conflicting development configuration');
+    if (Object.keys(env).some(k => /^AXON_(OIDC_|TLS_|DOMAIN$|RECIPIENT$|VAULT_ACCESS_MODE$)/.test(k))) throw new Error('Conflicting development configuration');
     return { mode:'development',backend:{},listen:env.AXON_LISTEN ?? '127.0.0.1' };
   }
   const settings = issuerSettings(env);
-  const roster = env.AXON_PILOT_SUBJECTS;
-  if (!roster && (new URL(settings.issuer).hostname === 'app.axonos.io' || settings.domain === 'app.axonos.io')) {
-    throw new Error('Production vault requires a pilot subject list');
+  const accessMode = env.AXON_VAULT_ACCESS_MODE;
+  if (accessMode !== undefined && accessMode !== 'pilot' && accessMode !== 'public') {
+    throw new Error('AXON_VAULT_ACCESS_MODE must be pilot or public');
+  }
+  const publicAccess = accessMode === 'public';
+  const roster = publicAccess ? undefined : env.AXON_PILOT_SUBJECTS;
+  const production = new URL(settings.issuer).hostname === 'app.axonos.io' || settings.domain === 'app.axonos.io';
+  if (!publicAccess && !roster && (accessMode === 'pilot' || production)) {
+    throw new Error('Pilot access requires a pilot subject list');
   }
   function pilotPrincipals() {
     const subjects = JSON.parse(readFileSync(roster, 'utf8'));
@@ -147,7 +153,9 @@ export function configure(env) {
     return subjects.map(sub => createHash('sha256').update(JSON.stringify([settings.issuer, sub])).digest('hex'));
   }
   if (roster) pilotPrincipals();
-  function requirePilot(principal) {
+  function requireAccess(principal) {
+    if (typeof principal !== 'string' || !/^[a-f0-9]{64}$/.test(principal)) unauthorized();
+    if (publicAccess) return;
     let allowed;
     try { allowed = pilotPrincipals().includes(principal); }
     catch { throw Object.assign(new Error('Pilot authorization unavailable'), { status: 503 }); }
@@ -157,7 +165,7 @@ export function configure(env) {
   return {
     mode:'secure',listen:env.AXON_LISTEN ?? '127.0.0.1',
     backend:{...storageSettings(env,settings),
-      requirePilot: roster ? requirePilot : undefined,
+      requireAccess: roster || publicAccess ? requireAccess : undefined,
       confirmRetentionReset:env.AXON_RETENTION_CHANGE === 'reset-health-consent'},
     tls:{cert:readFileSync(required(env,'TLS_CERT')),key:readFileSync(required(env,'TLS_KEY')),minVersion:'TLSv1.3'},
     ...verifier,

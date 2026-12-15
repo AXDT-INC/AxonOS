@@ -35,6 +35,7 @@ services:
       - ../../novnc-theme/icon.png:/fixture/icon.png:ro
     environment:
       PYTHONPATH: /repo:/repo/axonos_gate
+      AXON_VAULT_ACCESS_MODE: ${AXON_VAULT_ACCESS_MODE:-pilot}
       AXGT_CHALLENGE_DB_URL: postgresql://fixture@pg/fixture
       USDC_CHAIN_ID: "8453"
       USDC_CONTRACT_ADDRESS: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"

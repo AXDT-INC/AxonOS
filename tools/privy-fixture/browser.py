@@ -265,7 +265,8 @@ def serve_issuer(cert, tls):
     Path('/tmp/issuer.pem').write_bytes(issuer_key.private_bytes(
         ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
     Path('/tmp/subject').write_bytes(subject_key)
-    Path('/tmp/pilots').write_text(json.dumps([expected_sub, external_sub]))
+    listed = [] if os.environ.get('AXON_VAULT_ACCESS_MODE') == 'public' else [expected_sub, external_sub]
+    Path('/tmp/pilots').write_text(json.dumps(listed))
     server = make_server('127.0.0.1', 8443, issuer.create_app(), ssl_context=tls)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -448,11 +449,16 @@ def test_sign_in_only():
     js("document.querySelector('[data-provider=google]').click()")
     wait("document.querySelector('#approval [name=privy]')?.value === '1'")
     assert workspace_cookie() == external
-    Path('/tmp/pilots').write_text(json.dumps([external_sub]))
-    assert js("""fetch('/oauth/authorize',{method:'POST',body:new URLSearchParams({
-        ticket:document.querySelector('[name=ticket]').value,privy:'1',decision:'allow'
-    })}).then(r=>r.status)""") == 403
-    Path('/tmp/pilots').write_text(json.dumps([expected_sub, external_sub]))
+    if os.environ.get('AXON_VAULT_ACCESS_MODE') == 'public':
+        assert json.loads(Path('/tmp/pilots').read_text()) == []
+        print('PASS unlisted Privy user reaches consent in public mode')
+    else:
+        Path('/tmp/pilots').write_text(json.dumps([external_sub]))
+        assert js("""fetch('/oauth/authorize',{method:'POST',body:new URLSearchParams({
+            ticket:document.querySelector('[name=ticket]').value,privy:'1',decision:'allow'
+        })}).then(r=>r.status)""") == 403
+        Path('/tmp/pilots').write_text(json.dumps([expected_sub, external_sub]))
+        print('PASS pilot removal during Privy consent')
     js("document.querySelector('#approval [value=allow]').click()")
     wait("document.querySelector('#return')?.href")
     result = parse_qs(urlsplit(js("document.querySelector('#return').href")).query)
@@ -477,7 +483,7 @@ def test_sign_in_only():
     claims = jwt.decode(redeem(verifier)['access_token'], issuer_key.public_key(),
                         algorithms=['RS256'], audience=issuer.AUDIENCE, issuer=ORIGIN)
     assert claims['sub'] == external_sub and claims['sub'] != expected_sub
-    print('PASS expiry, Android Google return, pilot removal, denial and separate Web3 OAuth identity')
+    print('PASS expiry, Android Google return, cancellation and separate Web3 OAuth identity')
 
 
 def test_session():

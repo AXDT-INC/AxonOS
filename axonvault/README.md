@@ -66,9 +66,12 @@ From the AxonOS repository root, run the following with Docker Compose, Python 3
 ```sh
 ./axonvault/tests/run.sh
 ./axonvault/tests/run.sh pilot
+./axonvault/tests/run.sh public
 ```
 
 The runner creates a unique project, a fresh PostgreSQL gate database, independent SQLite volumes, disposable EVM wallets, and a one-day CA. It uses internal Docker networks and publishes zero host ports. The acceptance clients contact `app.axonos.test`. The project removes its containers, test volumes and temporary keys on exit.
+
+The public suite sets `AXON_VAULT_ACCESS_MODE=public` with an empty roster, enrolls accounts, exercises device pairing and checks category-specific consent. It returns the same database to pilot mode and verifies that previously issued credentials for an unlisted identity lose access. See [enrollment modes and capacity](DEPLOYMENT.md) for deployment details.
 
 The pilot suite exercises an allowed wallet and an excluded wallet on both mobile registrations. It also removes a member with an outstanding grant and an enrolled device. The issuer and vault each read the same roster. For the production issuer, mount its directory read-only in both services, set `AXON_PILOT_SUBJECTS` to the mounted JSON file, and use `issuer/pilot_roster.py --from-gate` with the running gate container, issuer origin, subject key and output path. Refresh the roster when `AXONOS_WHITELISTED_WALLETS` changes or the gate is replaced. Wallet addresses and derived subjects belong outside the repository.
 

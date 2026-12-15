@@ -681,13 +681,21 @@ the AxonLife pilot.
       authorization pages, the served browser bundle and hidden workspace UI.
 - [x] Confirm the themed chooser and the Google and email form through the
       public HTTPS pilot URL. This check stopped before authentication.
+- [x] Confirm real email delivery and verification in a disposable inbox. On
+      2026-12-15 the browser resumed the OAuth request and the issuer denied the
+      unlisted identity as expected.
+- [x] Exercise opt-in public Vault enrollment and rollback to the pilot roster
+      in isolated Compose, including previously issued tokens and device sessions.
+- [ ] Before opening production Vault enrollment, review capacity and registration
+      abuse at the current 256-account limit and test AxonLife on a native device.
 - [ ] Verify real email and Google callbacks on iOS and Android, pilot denial,
       expiry and unchanged Web3 sessions. Confirm the intended registration
       policy in Privy separately from the pilot roster for OAuth access.
-- [ ] Package both the issuer and gate before replacing patched containers.
-      Verify that each replacement uses the same issuer identity, pilot roster
-      and restricted Privy settings. Rehearse rollback in staging.
-- [ ] Validate real email delivery and Google sign-in with a disposable account.
+- [x] Build and validate the private gate and issuer images for `1148b8a`.
+- [ ] Package the issuer and Vault service with the enrollment mode change.
+      Verify that replacements use the same issuer identity, expected access
+      policy and restricted Privy settings. Rehearse rollout in staging.
+- [ ] Validate real Google sign-in with a disposable account.
       Check that Privy returns the same identity and embedded wallet on a fresh
       device after recovery. Confirm an independent Web3 account stays separate.
       Keep Apple hidden until its OAuth credentials are configured and tested.

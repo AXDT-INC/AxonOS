@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+case "${1:-pilot}" in
+    public|pilot) export AXON_VAULT_ACCESS_MODE="${1:-pilot}" ;;
+    *) exit 2 ;;
+esac
 case "${AXON_FIXTURE_GATE_IMAGE:-}" in
     axonos|axonos:latest) echo "Choose a separate test image" >&2; exit 1 ;;
 esac

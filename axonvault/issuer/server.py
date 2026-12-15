@@ -64,13 +64,18 @@ def create_app():
     if (url.scheme != "https" or not url.hostname or origin != "https://" + url.netloc
             or not re.fullmatch(r"[a-z0-9.-]+(:[0-9]+)?", url.netloc)):
         raise ValueError("Expected a canonical HTTPS origin")
-    roster = os.environ.get("AXON_PILOT_SUBJECTS")
-    if url.hostname == "app.axonos.io" and not roster:
-        raise ValueError("Production issuer requires a pilot subject list")
+    access_mode = os.environ.get("AXON_VAULT_ACCESS_MODE")
+    if access_mode not in (None, "pilot", "public"):
+        raise ValueError("AXON_VAULT_ACCESS_MODE must be pilot or public")
+    public = access_mode == "public"
+    roster = None if public else os.environ.get("AXON_PILOT_SUBJECTS")
+    if not public and not roster and (access_mode == "pilot" or url.hostname == "app.axonos.io"):
+        raise ValueError("Pilot access requires a pilot subject list")
     if roster:
         pilot_subjects(roster)
+    wallet_grant_enabled = public or bool(roster)
 
-    def pilot_allowed(sub):
+    def account_allowed(sub):
         try:
             return not roster or sub in pilot_subjects(roster)
         except (ValueError, OSError):
@@ -242,7 +247,7 @@ def create_app():
         ticket = None
         if address:
             sub = subject(address)
-            if not pilot_allowed(sub):
+            if not account_allowed(sub):
                 return jsonify(error="access_denied"), 403
             ticket = secrets.token_urlsafe(32)
             with closing(sqlite3.connect(database)) as db, db:
@@ -292,7 +297,7 @@ def create_app():
             if not address:
                 abort(401)
             browser, sub = digest(request.cookies[cookie_name]), subject(address)
-        if p["decision"] == "allow" and not pilot_allowed(sub):
+        if p["decision"] == "allow" and not account_allowed(sub):
             return jsonify(error="access_denied"), 403
         lookup = (digest(p["ticket"]), browser, sub, now)
         where = " WHERE ticket=? AND browser=? AND subject=? AND expires>? AND code IS NULL RETURNING state"
@@ -341,7 +346,7 @@ def create_app():
                 return jsonify(error="rate_limited"), 429, {"Retry-After": str(first_expiry - now)}
             # An unsigned request must not reveal whether an address belongs to the pilot.
             address = p["address"]
-            eligible = bool(roster and not address.startswith("0x6775657374") and pilot_allowed(subject(address)))
+            eligible = wallet_grant_enabled and not address.startswith("0x6775657374") and account_allowed(subject(address))
             nonce, expires = secrets.token_hex(32), now + CHALLENGE_SECONDS
             db.execute("""INSERT INTO wallet_challenges(nonce,issuer,address,client,resource,scope,challenge,expires,eligible)
                 VALUES (?,?,?,?,?,?,?,?,?)""",
@@ -373,10 +378,10 @@ def create_app():
             # Keep redeemed rows until expiry so redemption cannot reset the issuance quota.
             used = db.execute("""UPDATE wallet_challenges SET redeemed=1
                 WHERE nonce=? AND redeemed=0 AND expires>unixepoch()""", (row["nonce"],))
-            if used.rowcount != 1 or not row["eligible"] or not roster:
+            if used.rowcount != 1 or not row["eligible"] or not wallet_grant_enabled:
                 return invalid_grant
             sub = subject(row["address"])
-            if not pilot_allowed(sub):
+            if not account_allowed(sub):
                 return invalid_grant
             return access_token(sub, row["client"])
 
@@ -401,7 +406,7 @@ def create_app():
                               privy_available())).fetchone()
             if not row:
                 return jsonify(error="invalid_grant"), 400
-            if not pilot_allowed(row[0]):
+            if not account_allowed(row[0]):
                 return jsonify(error="invalid_grant"), 400
             return access_token(row[0], p["client_id"])
 

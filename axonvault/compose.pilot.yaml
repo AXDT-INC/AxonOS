@@ -10,6 +10,7 @@ services:
       - ./ingress/pilot-nginx.conf:/etc/nginx/nginx.conf:ro
   issuer:
     environment:
+      AXON_VAULT_ACCESS_MODE: ${AXON_VAULT_ACCESS_MODE-pilot}
       AXON_PILOT_SUBJECTS: /run/pilot/subjects.json
     volumes:
       - type: bind
@@ -19,6 +20,7 @@ services:
         bind: {create_host_path: false}
   vault:
     environment:
+      AXON_VAULT_ACCESS_MODE: ${AXON_VAULT_ACCESS_MODE-pilot}
       AXON_PILOT_SUBJECTS: /run/pilot/subjects.json
     volumes:
       - type: bind
