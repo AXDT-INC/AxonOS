@@ -686,15 +686,21 @@ the AxonLife pilot.
       unlisted identity as expected.
 - [x] Exercise opt-in public Vault enrollment and rollback to the pilot roster
       in isolated Compose, including previously issued tokens and device sessions.
-- [ ] Before opening production Vault enrollment, review capacity and registration
-      abuse at the current 256-account limit and test AxonLife on a native device.
-- [ ] Verify real email and Google callbacks on iOS and Android, pilot denial,
-      expiry and unchanged Web3 sessions. Confirm the intended registration
+- [x] Check the 256-account boundary in isolated Compose. The 256th identity
+      enrolled, the next received HTTP 429, and an existing account signed in.
+- [ ] Before opening production enrollment, assess expected load and how to
+      prevent a single registrant from claiming many of the available slots.
+- [ ] In AxonLife, add the system-browser OAuth code flow with S256 alongside
+      wallet sign-in. The Android and iOS clients currently use wallet proofs.
+- [ ] Verify real email and Google callbacks on signed iOS and Android builds
+      with an allowlisted account. Test pilot denial, expiry and continued
+      access with an existing Web3 session. Confirm the intended registration
       policy in Privy separately from the pilot roster for OAuth access.
 - [x] Build and validate the private gate and issuer images for `1148b8a`.
-- [ ] Package the issuer and Vault service with the enrollment mode change.
-      Verify that replacements use the same issuer identity, expected access
-      policy and restricted Privy settings. Rehearse rollout in staging.
+- [x] Package and deploy the issuer and Vault images from `ab3ed47` in pilot
+      mode. The isolated image switch and rollback preserved a device session,
+      its consent restrictions and the issuer key. Production checks verified
+      the image revisions, original volumes, issuer key and public HTTPS routes.
 - [ ] Validate real Google sign-in with a disposable account.
       Check that Privy returns the same identity and embedded wallet on a fresh
       device after recovery. Confirm an independent Web3 account stays separate.
