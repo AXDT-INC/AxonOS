@@ -28,8 +28,10 @@ from typing import Dict, List, Optional, Tuple
 from flask import Flask, jsonify, request
 
 if __package__:
+    from .storage_cleanup import prune_home
     from .wallet_policy import configured_wallets, storage_billing_exempt
 else:
+    from storage_cleanup import prune_home
     from wallet_policy import configured_wallets, storage_billing_exempt
 
 
@@ -239,9 +241,17 @@ def _volume_lock(name):
     return _volume_locks[hash(name) % len(_volume_locks)]
 
 
-def _prune_volume(name):
+def _prune_volume(conn, wallet, prefix, limit, created_at):
+    if not _pruning_enabled():
+        return
+    name = prefix + wallet.lower()
     with _volume_lock(name):
-        return subprocess.run(["docker", "volume", "rm", name], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            if prune_home(conn, wallet, prefix, limit, expected_created=created_at):
+                logger.info("Retired over-limit home %s and its backing image", name)
+        except Exception as exc:
+            # A failed cleanup must not interrupt other wallets' billing.
+            logger.warning("Could not retire %s, check volume and image before retry: %s", name, exc)
 
 
 def _session_operation_lock(session_id: int) -> threading.RLock:
@@ -395,6 +405,11 @@ def _storage_maintenance_enabled() -> bool:
     if value in ("0", "false", "no", "off"):
         return False
     raise ValueError("AXGT_STORAGE_MAINTENANCE_ENABLED must be true or false")
+
+
+def _pruning_enabled() -> bool:
+    # Legacy implicit maintenance must never opt a host into destroying data.
+    return "AXGT_STORAGE_MAINTENANCE_ENABLED" in os.environ and _storage_maintenance_enabled()
 
 
 def _storage_billing_from() -> Optional[float]:
@@ -2276,9 +2291,11 @@ def _bill_storage_usage(
         if now - start < 60:
             return False
     remaining = float(row[0])
+    if not math.isfinite(size_kb) or size_kb <= 0:
+        return False
     if prune_below is not None and remaining < prune_below:
         return True
-    if size_kb <= 0 or rate <= 0:
+    if rate <= 0:
         return False
 
     cur.execute(
@@ -2329,10 +2346,14 @@ def _run_volume_cleanup() -> None:
         if not math.isfinite(rate) or rate < 0:
             raise ValueError("invalid storage rate")
         prune_below = None
-        if _storage_maintenance_enabled():
-            prune_below = float(os.getenv("AXGT_PERSISTENT_STORAGE_MIN_BALANCE_LIMIT_MINUTES") or "-1440")
-            if not math.isfinite(prune_below):
-                raise ValueError("invalid storage debt threshold")
+        if _pruning_enabled():
+            try:
+                threshold = float(os.getenv("AXGT_PERSISTENT_STORAGE_MIN_BALANCE_LIMIT_MINUTES", "-1440"))
+                if not math.isfinite(threshold) or threshold >= 0:
+                    raise ValueError
+                prune_below = threshold
+            except ValueError:
+                logger.error("Invalid storage debt threshold, skipping deletion this sweep")
         conn = psycopg2.connect(db_url, connect_timeout=_db_connect_timeout_seconds())
     except Exception as exc:
         logger.warning("Could not start storage sweep: %s", exc)
@@ -2371,10 +2392,8 @@ def _run_volume_cleanup() -> None:
                     prune = _bill_storage_usage(
                         cur, wallet, size_kb, max(start, created_at), time.time(), rate, prune_below,
                     )
-            if prune and _storage_maintenance_enabled():
-                result = _prune_volume(name)
-                if result.returncode != 0:
-                    logger.warning("Could not prune %s: %s", name, result.stderr.strip())
+            if prune and prune_below is not None:
+                _prune_volume(conn, wallet, prefix, prune_below, created_at)
     except Exception as exc:
         logger.warning("Storage sweep failed: %s", exc)
     finally:
@@ -2417,7 +2436,7 @@ def main():
             synced = _sync_persistent_storage_capacity_records()
             logger.info("Synchronized %d persistent storage capacity record(s)", synced)
         threading.Thread(target=_prune_inactive_volumes_loop, daemon=True).start()
-        logger.info("Storage billing worker started (from=%s, pruning=%s)", billing_from, maintenance)
+        logger.info("Storage billing worker started (from=%s, pruning=%s)", billing_from, _pruning_enabled())
     else:
         logger.info("Automatic storage billing and pruning disabled")
 

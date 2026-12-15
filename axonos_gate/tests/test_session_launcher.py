@@ -898,6 +898,7 @@ class SessionLauncherTests(unittest.TestCase):
         os.environ["AXGT_PERSISTENT_STORAGE_CLEANUP_INTERVAL_SECONDS"] = "3600"
         os.environ["AXGT_PERSISTENT_STORAGE_MIN_BALANCE_LIMIT_MINUTES"] = "-1440.0"
 
+        os.environ["AXGT_STORAGE_MAINTENANCE_ENABLED"] = "true"
         # Mock docker volume listing output
         mock_check_output.return_value = "axgt-user-storage-0xabc123\naxgt-user-storage-0xexpired"
 
@@ -918,7 +919,8 @@ class SessionLauncherTests(unittest.TestCase):
 
         from session_launcher_service import _run_volume_cleanup
         with patch("session_launcher_service._volume_created_at_epoch", return_value=now - 3600), \
-             patch("session_launcher_service.time.time", return_value=now):
+             patch("session_launcher_service.time.time", return_value=now), \
+             patch("session_launcher_service.prune_home") as prune:
             _run_volume_cleanup()
 
         # Checking if UPDATE query and INSERT query were executed for the charged user
@@ -930,13 +932,9 @@ class SessionLauncherTests(unittest.TestCase):
         debit = next(c.args[1] for c in calls if "INSERT INTO axgt_ledger" in c.args[0])
         self.assertEqual(debit[:3], ("0xabc123", -1.0, 4.0))
 
-        # Checking if volume prune was called for 0xexpired
-        mock_sub_run.assert_any_call(
-            ["docker", "volume", "rm", "axgt-user-storage-0xexpired"],
-            stdout=-1, # subprocess.PIPE
-            stderr=-1, # subprocess.PIPE
-            text=True
-        )
+        prune.assert_called_once_with(mock_conn, "0xexpired", "axgt-user-storage-", -1440.0,
+                                      expected_created=now - 3600)
+        mock_sub_run.assert_not_called()
 
 
 if __name__ == "__main__":

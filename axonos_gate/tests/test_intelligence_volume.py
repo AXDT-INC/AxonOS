@@ -99,16 +99,16 @@ class WalletStorageLauncherTests(unittest.TestCase):
             if argv[1] == 'run':
                 events.append('run')
                 return CompletedProcess(argv, 0, '[{"conversations": [], "storage_available": true}, 200]', '')
-            self.assertEqual(argv, ['docker', 'volume', 'rm', PREFIX + WALLET])
-            events.append('prune')
-            return CompletedProcess(argv, 0, '', '')
+            self.fail('unexpected command')
 
         def prune():
             prune_started.set()
-            launcher._prune_volume(PREFIX + WALLET)
+            launcher._prune_volume(None, WALLET, PREFIX, -1440, 123.0)
 
         self.run.side_effect = storage_process
-        with patch.object(intelligence_volume, '_image', return_value='isolated-image'), ThreadPoolExecutor(2) as pool:
+        with patch.dict(os.environ, AXGT_STORAGE_MAINTENANCE_ENABLED="true"), \
+             patch.object(launcher, 'prune_home', side_effect=lambda *a, **kw: events.append('prune')), \
+             patch.object(intelligence_volume, '_image', return_value='isolated-image'), ThreadPoolExecutor(2) as pool:
             reading = pool.submit(self.rpc, 'list')
             self.assertTrue(inspected.wait(timeout=3))
             pruning = pool.submit(prune)

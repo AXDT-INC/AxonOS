@@ -75,13 +75,38 @@ See [`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md#persistent-storage-per
 
 The launcher checks the local Docker volume and verifies any ext4 loop device against the wallet's backing image. A temporary container uses a read-only mount with copy-up disabled. The host must have the `alpine` image locally. A failed measurement skips the debit and leaves the last charge time unchanged. A later successful measurement can therefore cover the missed interval.
 
-Each charge updates the wallet and writes a `usage_deduction` row with `created_by = volume_billing_daemon` in one transaction. Only full maintenance can prune for existing debt or debt incurred by a new charge.
+Each charge updates the wallet and writes a `usage_deduction` row with `created_by = volume_billing_daemon` in one transaction. Automatic deletion requires explicit maintenance and a successful measurement. An invalid or nonnegative threshold suppresses deletion while billing continues.
 
 The worker measures usage before locking the deposit row. It then checks the
 current balance, exemption and last deduction. This preserves a payment or
 compute charge posted during measurement and prevents two overlapping sweeps
 from charging the same interval. A failed ledger insert rolls back the debit.
 The worker skips ambiguous wallet matches and mismatched loop devices.
+
+### Reclaiming space on a debt breach
+
+Deleting a home is irreversible. At the default threshold a balance of exactly
+−1,440 is still eligible to keep its home. A lower balance can trigger removal
+during the same sweep that posted a debit. There is no additional storage
+grace period. Only an explicit true maintenance setting enables automatic
+removal, even on older installations with implicit billing.
+
+The launcher and manual tool recheck the balance under a database row lock,
+take the session allocation guard, check current and recorded exemptions, and
+skip non-ended sessions. They require one wallet, one matching capacity record,
+a local Docker volume backed by the expected loop device, and a regular
+single-link ext4 image of the registered capacity. A changed volume, in-use
+device, container reference, failed inspection or ambiguous mapping prevents
+removal. Legacy plain Docker volumes require separate review.
+
+Cleanup uses normal Docker volume removal, clears the verified loop device
+through its open file descriptor and checks for deferred detach before
+unlinking the same image. The capacity record is retired on success.
+Deposits and billing history are retained. Disk operations and PostgreSQL
+cannot commit atomically. If an operation fails after Docker removal, pause
+cleanup for the affected home and inspect the volume, loop association, image
+and capacity record before provisioning. A retained image can still contain
+user data. Never remove a file just because its Docker volume is missing.
 
 ### Why storage charges paused
 
@@ -90,10 +115,10 @@ The worker skips ambiguous wallet matches and mismatched loop devices.
 | 9 June 2026 | `2284e3c` | Introduced storage deductions and debt pruning in one worker. |
 | 9 July 2026 | `535cc54` | Switched to elapsed time to prevent a launcher restart from charging a full interval. |
 | 7 October 2026 | `ddb7c99` | Added the maintenance switch to protect inactive homes during upgrades. Disabling the worker also paused billing. |
-| 8 October 2026 | Ledger review on 15 December | Last observed automatic storage deduction. |
+| 8 October 2026 | Ledger review on 15 December | Last observed deduction before the pause. |
 | 28 October 2026 | `4b2731a` | Compose began explicitly enabling persistent homes and disabling maintenance. |
 
-The last observed debit predates the Compose change. The upgrade procedure
+The last debit before the pause predates the Compose change. The upgrade procedure
 explains why operators could disable maintenance. The available evidence
 does not establish which action stopped the worker on 8 October or how long
 the pause was intended to last. On the older launcher, switching maintenance
@@ -114,18 +139,17 @@ value only when there are no exempt wallets and the legacy list is empty.
 
 - `--debt-limit <float>`: Set a custom debt threshold limit in minutes (default: reads `AXGT_PERSISTENT_STORAGE_MIN_BALANCE_LIMIT_MINUTES`).
 - `--prefix <string>`: Set the prefix of the named volumes (default: `axgt-user-storage-`).
-- `--dry-run`: Performs database queries and checks volume existence without deleting anything.
+- `--dry-run`: Runs the same eligibility and device checks without mounting, detaching, deleting or changing capacity records.
 
-### Running a Dry Run
+### Running a preview
+
+Use the launcher database, exemption lists and storage directory. The host
+must have Docker and loop device access. Run the preview before applying the
+same threshold. The live command can permanently destroy inactive homes.
+
 ```bash
-# Set database URL (matches compose DB URL)
-export AXGT_CHALLENGE_DB_URL="postgresql://axonos_gate:axonos_gate_secret@localhost:5432/axonos_gate"
-
-# Run dry run for custom debt limit of -500 minutes
-python3 scripts/prune_user_volumes.py --debt-limit -500.0 --dry-run
+python3 scripts/prune_user_volumes.py --dry-run
 ```
 
-### Running the Active Prune
-```bash
-python3 scripts/prune_user_volumes.py
-```
+Omit `--dry-run` only for an approved cleanup. A missing exemption or
+capacity table, a mismatch, or a failed device check requires review.

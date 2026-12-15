@@ -225,7 +225,7 @@ class StorageMaintenanceTests(unittest.TestCase):
                 self.assertEqual(len(debits), 1)
                 self.assertEqual(debits[0][:3], (OTHER_WALLET, -1.0, -1440.5))
                 if maintenance == "true":
-                    prune.assert_called_once_with(other_volume)
+                    prune.assert_called_once_with(connect.return_value, OTHER_WALLET, 'axgt-user-storage-', -1440.0, 1767225600)
                 else:
                     prune.assert_not_called()
 
@@ -241,12 +241,12 @@ class StorageMaintenanceTests(unittest.TestCase):
         for args in ([], ["--dry-run"]):
             with self.subTest(args=args), patch.object(sys, "argv", ["prune", *args]), \
                  patch.object(psycopg2, "connect") as connect, \
-                 patch.object(prune_user_volumes, "prune_volume", return_value=True) as prune, \
+                 patch.object(prune_user_volumes, "prune_home", return_value=True) as prune, \
                  patch("builtins.print"):
                 cur = connect.return_value.cursor.return_value.__enter__.return_value
                 cur.fetchall.return_value = [(WALLET.upper(), -1600, 0), (OTHER_WALLET, -1500, 0)]
                 prune_user_volumes.main()
-                prune.assert_called_once_with("axgt-user-storage-" + OTHER_WALLET, dry_run=bool(args))
+                prune.assert_called_once_with(connect.return_value, OTHER_WALLET, "axgt-user-storage-", -1440.0, dry_run=bool(args))
 
     def test_manual_cleanup_cannot_treat_an_unconfigured_shell_as_an_empty_list(self):
         with patch.object(sys, "argv", ["prune"]), patch.object(sys, "stderr"), \
@@ -266,6 +266,11 @@ class StorageMaintenanceTests(unittest.TestCase):
                 cur.fetchone.side_effect = [(5, None, None), (last,)]
                 self.assertFalse(service._bill_storage_usage(cur, WALLET, size, 0, 3600, 0.05, None))
                 self.assertTrue(all(c.args[0].startswith("SELECT") for c in cur.execute.call_args_list))
+
+    def test_debt_alone_cannot_prune_after_a_failed_measurement(self):
+        cur = MagicMock()
+        cur.fetchone.return_value = (-1500, None, None)
+        self.assertFalse(service._bill_storage_usage(cur, WALLET, 0, 0, 3600, 0.05, -1440))
 
     def test_policy_changed_while_measuring_prevents_debit_and_deletion(self):
         for exempt, changed_at in ((True, 1000), (False, 3600)):

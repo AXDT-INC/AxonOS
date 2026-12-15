@@ -97,15 +97,16 @@ eligibility.
 
 The launcher accepts `true/1/yes/on` and `false/0/no/off` for maintenance.
 An empty or invalid maintenance value fails startup. If omitted, legacy
-installations retain full maintenance unless a billing start is supplied.
+installations retain scans and billing unless a billing start is supplied.
+Only explicit true enables automatic removal of the volume and backing file.
 With maintenance off, owners can still use their homes. A billing start
 authorizes measurement and charges without capacity scans or deletion.
 See the [rollout guide](../docs/PRODUCTION_DEPLOYMENT.md#resuming-storage-billing-without-deletion)
 before enabling billing or changing the start time.
 
 This launcher policy does not constrain manual administrator tools.
-`scripts/prune_user_volumes.py` must not run during a storage-preserving cutover:
-even its `--dry-run` mounts volumes read-write to measure usage. Legacy volume
+`scripts/prune_user_volumes.py` uses the same debt and ownership checks.
+Its `--dry-run` checks eligibility without mounting homes. Legacy volume
 definitions without their expected backing images, or with mismatched devices,
 need operator review before their owner's next launch; the existing explicit
 provisioning path may create an image and replace that wallet's volume definition.

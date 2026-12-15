@@ -1164,6 +1164,17 @@ sweep and skips billing and pruning if it cannot synchronize the list.
    the start with maintenance still off and recreate the launcher. Choose a
    fresh future timestamp for each resumption to exclude the paused interval.
 
+### Enabling permanent debt cleanup
+
+Confirm the new launcher includes `storage_cleanup.py` and the database
+records the intended exemptions and capacities. Review the
+[deletion and recovery checks](VOLUME_RETENTION_POLICY.md#reclaiming-space-on-a-debt-breach).
+Keep the existing billing timestamp fixed and explicitly set maintenance
+to true in the approved launcher configuration. Verify the startup log
+reports the original timestamp and `pruning=True`. Reverting maintenance
+to false with that same timestamp keeps billing on and stops future deletion.
+The checked-in Compose configuration keeps maintenance off.
+
 ## Preserving inactive homes during a coordinated launcher upgrade
 
 Persistent-home availability and automatic launcher maintenance have separate
@@ -1190,7 +1201,7 @@ compute accounting, capacity floors, pricing and debt thresholds are unchanged.
 
 Do not run `scripts/prune_user_volumes.py` or independent storage jobs during
 this cutover. That separate manual administrator utility is outside the launcher
-policy, and its `--dry-run` still mounts volumes read-write. Session/network
+policy. Its preview verifies membership, registration and loop devices without mounting homes. Session/network
 cleanup removes containers/networks without deleting named wallet volumes and
 remains enabled. Tenant startup/file operations affect only the selected home
 under the existing session authorization rules.

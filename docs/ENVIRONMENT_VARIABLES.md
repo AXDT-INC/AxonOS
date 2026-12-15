@@ -742,7 +742,7 @@ Loop-backed ext4 volumes mounted over the session home. Read by [`axonos_gate/se
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `AXGT_PERSISTENT_STORAGE_ENABLED` | `true` | Master switch for per-wallet persistent home volumes and the launcher's billing/prune sweep. |
-| `AXGT_STORAGE_MAINTENANCE_ENABLED` | Compose pins `false` | Controls startup capacity scans and debt pruning. If omitted, the launcher defaults to full maintenance only when no billing start is set. |
+| `AXGT_STORAGE_MAINTENANCE_ENABLED` | Compose pins `false` | Explicit true enables startup capacity scans and permanent deletion below the debt limit. If omitted without a billing start, legacy scans and billing continue with deletion disabled. |
 | `AXGT_STORAGE_BILLING_FROM` | Empty | Launcher billing start in ISO 8601 format with a time zone. With maintenance off, empty pauses billing. See [rollout guidance](PRODUCTION_DEPLOYMENT.md#resuming-storage-billing-without-deletion). |
 | `AXGT_PERSISTENT_STORAGE_DIR` | `/var/lib/docker/axonos_storage` | Host directory holding the sparse `.ext4` images (launcher free-space preflight). No compose default; set via `.env`. Must match the bind mount in `docker-compose.yml`. |
 | `AXGT_PERSISTENT_STORAGE_MOUNT_PATH` | `/home/aXonian` | In-container mount point; must be absolute and free of shell metacharacters or the default is used. |
