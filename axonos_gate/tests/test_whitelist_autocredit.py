@@ -228,6 +228,7 @@ class TestTestCreditPolicy(unittest.TestCase):
         ):
             status = axgt_verifier.get_wallet_access_status(ELIGIBLE)
         self.assertTrue(status["test_credit_eligible"])
+        self.assertTrue(status["storage_billing_exempt"])
         self.assertEqual(status["test_credit_eligible"], status["is_whitelisted"])
         self.assertEqual(status["test_credit_grant_minutes"], 60.0)
         self.assertEqual(status["test_credit_max_balance_minutes"], 60.0)
@@ -245,8 +246,20 @@ class TestTestCreditPolicy(unittest.TestCase):
         ):
             status = axgt_verifier.get_wallet_access_status(INELIGIBLE)
         self.assertFalse(status["test_credit_eligible"])
+        self.assertFalse(status["storage_billing_exempt"])
         self.assertNotIn("test_credit_grant_minutes", status)
         self.assertNotIn("test_credit_max_balance_minutes", status)
+
+    def test_storage_exemption_survives_disabled_test_credit_without_granting_access(self):
+        ledger = MagicMock()
+        ledger.init_once.return_value = False
+        with patch.dict(os.environ, {"AXONOS_TEST_CREDITS_ENABLED": "false"}), \
+             patch.object(axgt_verifier, "_get_deposit_ledger", return_value=ledger):
+            status = axgt_verifier.get_wallet_access_status(ELIGIBLE)
+        self.assertTrue(status["storage_billing_exempt"])
+        self.assertFalse(status["test_credit_eligible"])
+        self.assertFalse(status["verified"])
+        ledger.credit_test_grant.assert_not_called()
 
 
 class TestRealDepositVerifiers(unittest.TestCase):

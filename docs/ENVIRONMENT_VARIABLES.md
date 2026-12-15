@@ -204,10 +204,10 @@ credit-grace session only; it never silently starts a new compute session.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `AXONOS_TEST_CREDITS_ENABLED` | `false` | Explicit fail-closed switch for token-free test credit. A wallet list alone never enables it. |
-| `AXONOS_TEST_CREDIT_WALLETS` | *(none)* | Comma-separated wallets eligible to request test credit. |
+| `AXONOS_TEST_CREDIT_WALLETS` | *(none)* | Comma-separated wallets exempt from persistent storage billing and debt pruning. Test credit grants also require `AXONOS_TEST_CREDITS_ENABLED`. |
 | `AXONOS_TEST_CREDIT_GRANT_MINUTES` | `60` | Default grant when no amount is supplied; eligible wallets can select 1–1440 whole credits per request. |
 | `AXONOS_TEST_CREDIT_MAX_BALANCE_MINUTES` | `60` | Balance cap for bounded (non-additive) grant paths such as guest funding; finite hard maximum `10080`. The wallet test-credit button is additive and is **not** capped by this value. |
-| `AXONOS_WHITELISTED_WALLETS` | *(none)* | Legacy wallet-list alias only. It does not enable test credits. |
+| `AXONOS_WHITELISTED_WALLETS` | *(none)* | Legacy fallback for storage exemptions and test credit eligibility when the primary wallet list is empty. It does not enable grants. |
 
 ### Workspace GPU-hour grants
 
@@ -742,6 +742,8 @@ Loop-backed ext4 volumes mounted over the session home. Read by [`axonos_gate/se
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `AXGT_PERSISTENT_STORAGE_ENABLED` | `true` | Master switch for per-wallet persistent home volumes and the launcher's billing/prune sweep. |
+| `AXGT_STORAGE_MAINTENANCE_ENABLED` | Compose pins `false` | Controls startup capacity scans and debt pruning. If omitted, the launcher defaults to full maintenance only when no billing start is set. |
+| `AXGT_STORAGE_BILLING_FROM` | Empty | Launcher billing start in ISO 8601 format with a time zone. With maintenance off, empty pauses billing. See [rollout guidance](PRODUCTION_DEPLOYMENT.md#resuming-storage-billing-without-deletion). |
 | `AXGT_PERSISTENT_STORAGE_DIR` | `/var/lib/docker/axonos_storage` | Host directory holding the sparse `.ext4` images (launcher free-space preflight). No compose default; set via `.env`. Must match the bind mount in `docker-compose.yml`. |
 | `AXGT_PERSISTENT_STORAGE_MOUNT_PATH` | `/home/aXonian` | In-container mount point; must be absolute and free of shell metacharacters or the default is used. |
 | `AXGT_PERSISTENT_STORAGE_VOLUME_PREFIX` | `axgt-user-storage-` | Docker volume name prefix (sanitized to `[A-Za-z0-9_-]`). |

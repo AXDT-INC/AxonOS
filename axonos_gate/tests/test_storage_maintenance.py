@@ -16,9 +16,11 @@ if str(_REPO_ROOT) not in sys.path:
 
 import psycopg2
 from axonos_gate import session_launcher_service as service
+from scripts import prune_user_volumes
 
 
 POLICY = "AXGT_STORAGE_MAINTENANCE_ENABLED"
+BILLING_FROM = "AXGT_STORAGE_BILLING_FROM"
 WALLET = "0x" + "a" * 40
 OTHER_WALLET = "0x" + "b" * 40
 GIB = 1024**3
@@ -123,6 +125,179 @@ class StorageMaintenanceTests(unittest.TestCase):
         thread.assert_not_called()
         run.assert_called_once()
         self.assertTrue(service._persistent_storage_enabled())
+
+    def test_billing_only_starts_worker_without_reconciling_homes(self):
+        os.environ.update({POLICY: "false", BILLING_FROM: "2026-01-01T05:30:00+05:30"})
+        self.assertEqual(service._storage_billing_from(), 1767225600)
+        with self.no_background_io() as spies, \
+             patch.object(service.threading, "Thread") as thread, \
+             patch.object(service.app, "run"):
+            service.main()
+        self.assert_no_io(spies)
+        thread.assert_called_once_with(target=service._prune_inactive_volumes_loop, daemon=True)
+        thread.return_value.start.assert_called_once_with()
+
+    def test_cutover_alone_never_grants_deletion(self):
+        os.environ[BILLING_FROM] = "2026-01-01T00:00:00Z"
+        self.assertFalse(service._storage_maintenance_enabled())
+        self.assertEqual(service._storage_billing_from(), 1767225600)
+        os.environ["AXGT_PERSISTENT_STORAGE_ENABLED"] = "false"
+        with self.no_background_io() as spies, \
+             patch.object(service.threading, "Thread") as thread, \
+             patch.object(service.app, "run"):
+            service.main()
+            service._run_volume_cleanup()
+        self.assert_no_io(spies)
+        thread.assert_not_called()
+
+    def test_pruning_after_debit_requires_explicit_maintenance_at_cutover(self):
+        for threshold, expected in ((None, False), (-1440, True)):
+            with self.subTest(threshold=threshold):
+                cur = MagicMock()
+                cur.fetchone.side_effect = [(-1439.5, None, None), (None,)]
+                prune = service._bill_storage_usage(cur, WALLET, 20 * GIB / 1024, 0, 3600, 0.05, threshold)
+                self.assertEqual(prune, expected)
+
+    def test_missing_cutover_or_future_cutover_cannot_probe_or_charge(self):
+        os.environ[POLICY] = "false"
+        for start in ("", "2026-01-01T00:00:01Z"):
+            with self.subTest(start=start), patch.dict(os.environ, {BILLING_FROM: start}), \
+                 patch.object(service.time, "time", return_value=1767225600), \
+                 self.no_background_io() as spies:
+                service._run_volume_cleanup()
+                self.assertEqual(service._get_volume_size_kb(VOLUME), 0)
+                self.assert_no_io(spies)
+
+    def test_invalid_billing_cutover_fails_before_startup_or_io(self):
+        os.environ[POLICY] = "false"
+        for raw in (" ", "now", "2026-01-01T05:30:00", "1970-01-01T00:00:00Z"):
+            with self.subTest(raw=raw), patch.dict(os.environ, {BILLING_FROM: raw}), \
+                 patch.object(service, "_unmanaged_session_container_names", return_value=[]), \
+                 self.no_background_io() as spies:
+                with self.assertRaisesRegex(ValueError, BILLING_FROM):
+                    service.main()
+                self.assertTrue(any(BILLING_FROM in err for err in service._configuration_errors()))
+                self.assert_no_io(spies)
+
+    def test_billing_only_never_prunes_and_excludes_paused_time(self):
+        os.environ.update({POLICY: "false", BILLING_FROM: "2026-01-01T00:00:00Z"})
+        start = 1767225600
+        for balance in (-1500.0, -1439.5, 10.0):
+            with self.subTest(balance=balance), \
+                 patch.object(service.time, "time", return_value=start + 3600), \
+                 patch.object(service.subprocess, "check_output", return_value=VOLUME), \
+                 patch.object(service, "_volume_created_at_epoch", return_value=start - 864000), \
+                 patch.object(service, "_get_volume_size_kb", return_value=20 * GIB / 1024), \
+                 patch.object(service, "_prune_volume") as prune, \
+                 patch.object(psycopg2, "connect") as connect:
+                cur = connect.return_value.cursor.return_value.__enter__.return_value
+                cur.fetchall.return_value = [(WALLET,)]
+                cur.fetchone.side_effect = [(balance, None, None), (start - 864000,)]
+                service._run_volume_cleanup()
+                prune.assert_not_called()
+                rows = [c.args[1] for c in cur.execute.call_args_list if "INSERT INTO axgt_ledger" in c.args[0]]
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0][:3], (WALLET, -1.0, balance - 1.0))
+
+    def test_exempt_wallet_bypasses_probe_debit_and_debt_prune_in_both_modes(self):
+        os.environ.update({
+            "AXONOS_TEST_CREDIT_WALLETS": " " + WALLET.upper() + ", ",
+            "AXONOS_WHITELISTED_WALLETS": OTHER_WALLET,
+            "AXONOS_TEST_CREDITS_ENABLED": "false",
+            BILLING_FROM: "2026-01-01T00:00:00Z",
+        })
+        other_volume = "axgt-user-storage-" + OTHER_WALLET
+        for maintenance in ("true", "false"):
+            with self.subTest(maintenance=maintenance), patch.dict(os.environ, {POLICY: maintenance}), \
+                 patch.object(service.time, "time", return_value=1767229200), \
+                 patch.object(service.subprocess, "check_output", return_value=VOLUME + "\n" + other_volume), \
+                 patch.object(service, "_volume_created_at_epoch", return_value=1767225600) as inspect, \
+                 patch.object(service, "_get_volume_size_kb", return_value=20 * GIB / 1024) as measure, \
+                 patch.object(service, "_prune_volume") as prune, \
+                 patch.object(psycopg2, "connect") as connect:
+                cur = connect.return_value.cursor.return_value.__enter__.return_value
+                cur.fetchall.return_value = [(WALLET,), (OTHER_WALLET,)]
+                cur.fetchone.side_effect = [(-1439.5, None, None), (None,)]
+                service._run_volume_cleanup()
+                inspect.assert_called_once_with(other_volume)
+                measure.assert_called_once_with(other_volume)
+                debits = [c.args[1] for c in cur.execute.call_args_list if "INSERT INTO axgt_ledger" in c.args[0]]
+                self.assertEqual(len(debits), 1)
+                self.assertEqual(debits[0][:3], (OTHER_WALLET, -1.0, -1440.5))
+                if maintenance == "true":
+                    prune.assert_called_once_with(other_volume)
+                else:
+                    prune.assert_not_called()
+
+    def test_legacy_wallet_exemption_stops_even_existing_debt_before_account_access(self):
+        os.environ.update({"AXONOS_TEST_CREDIT_WALLETS": " ", "AXONOS_WHITELISTED_WALLETS": WALLET})
+        cur = MagicMock()
+        cur.fetchone.return_value = (-1500,)
+        self.assertFalse(service._bill_storage_usage(cur, WALLET.upper(), 1024, 0, 3600, 0.05, -1440))
+        cur.execute.assert_not_called()
+
+    def test_manual_cleanup_skips_exempt_volumes_in_dry_and_live_runs(self):
+        os.environ["AXONOS_TEST_CREDIT_WALLETS"] = WALLET
+        for args in ([], ["--dry-run"]):
+            with self.subTest(args=args), patch.object(sys, "argv", ["prune", *args]), \
+                 patch.object(psycopg2, "connect") as connect, \
+                 patch.object(prune_user_volumes, "prune_volume", return_value=True) as prune, \
+                 patch("builtins.print"):
+                cur = connect.return_value.cursor.return_value.__enter__.return_value
+                cur.fetchall.return_value = [(WALLET.upper(), -1600, 0), (OTHER_WALLET, -1500, 0)]
+                prune_user_volumes.main()
+                prune.assert_called_once_with("axgt-user-storage-" + OTHER_WALLET, dry_run=bool(args))
+
+    def test_manual_cleanup_cannot_treat_an_unconfigured_shell_as_an_empty_list(self):
+        with patch.object(sys, "argv", ["prune"]), patch.object(sys, "stderr"), \
+             patch.object(prune_user_volumes, "get_debt_limit_exceeded_wallets", return_value=[]) as query:
+            with self.assertRaises(SystemExit) as failure:
+                prune_user_volumes.main()
+            self.assertEqual(failure.exception.code, 2)
+            query.assert_not_called()
+            with patch.dict(os.environ, {"AXONOS_TEST_CREDIT_WALLETS": ""}), patch("builtins.print"):
+                prune_user_volumes.main()
+            query.assert_called_once()
+
+    def test_repeated_sweep_and_failed_measurement_do_not_debit(self):
+        for size, last in ((0, None), (1024, 3590), (1024, 3601)):
+            with self.subTest(size=size, last=last):
+                cur = MagicMock()
+                cur.fetchone.side_effect = [(5, None, None), (last,)]
+                self.assertFalse(service._bill_storage_usage(cur, WALLET, size, 0, 3600, 0.05, None))
+                self.assertTrue(all(c.args[0].startswith("SELECT") for c in cur.execute.call_args_list))
+
+    def test_policy_changed_while_measuring_prevents_debit_and_deletion(self):
+        for exempt, changed_at in ((True, 1000), (False, 3600)):
+            with self.subTest(exempt=exempt):
+                cur = MagicMock()
+                cur.fetchone.return_value = (-1500, exempt, changed_at)
+                self.assertFalse(service._bill_storage_usage(cur, WALLET, 1024, 0, 3600, 0.05, -1440))
+                self.assertTrue(all(c.args[0].startswith("SELECT") for c in cur.execute.call_args_list))
+
+    def test_wallet_removal_never_overrides_more_recent_billing_anchors(self):
+        for start, last, expected in ((0, None, 1), (5400, 0, 0.5), (0, 6300, 0.25)):
+            with self.subTest(start=start, last=last):
+                cur = MagicMock()
+                cur.fetchone.side_effect = [(5, False, 3600), (last,)]
+                service._bill_storage_usage(cur, WALLET, 20 * GIB / 1024, start, 7200, 0.05, None)
+                self.assertEqual(cur.execute.call_args.args[1][:3], (WALLET, -expected, 5 - expected))
+
+    def test_reused_loop_device_is_never_mounted_for_billing(self):
+        os.environ.update({POLICY: "false", BILLING_FROM: "2026-01-01T00:00:00Z"})
+        volume = {"Name": VOLUME, "Driver": "local", "CreatedAt": "2025-01-01T00:00:00Z",
+                  "Options": {"type": "ext4", "device": "/dev/loop2"}}
+        outputs = [VOLUME, json.dumps([volume]), "/dev/loop7: []: (" + IMAGE_PATH + ")"]
+        with patch.object(service.time, "time", return_value=1767229200), \
+             patch.object(service.subprocess, "check_output", side_effect=outputs) as output, \
+             patch.object(service, "_get_volume_size_kb") as measure, \
+             patch.object(psycopg2, "connect") as connect:
+            cur = connect.return_value.cursor.return_value.__enter__.return_value
+            cur.fetchall.return_value = [(WALLET,)]
+            service._run_volume_cleanup()
+            measure.assert_not_called()
+            self.assertEqual(output.call_args.args[0][1:], ["-j", IMAGE_PATH])
+            self.assertFalse(any("FOR UPDATE" in c.args[0] for c in cur.execute.call_args_list))
 
     def test_invalid_startup_aborts_before_storage_threads_or_server(self):
         os.environ[POLICY] = "typo"
@@ -248,7 +423,7 @@ class StorageMaintenanceTests(unittest.TestCase):
         os.environ.update({
             POLICY: "false",
             "AXGT_REAL_STORAGE_TEST": "1",
-            "AXGT_HOST_SESSION_ENV_PASSTHROUGH": POLICY,
+            "AXGT_HOST_SESSION_ENV_PASSTHROUGH": POLICY + "," + BILLING_FROM,
         })
         auth_conn, storage_conn = MagicMock(), MagicMock()
         auth_cur, storage_cur = MagicMock(), MagicMock()
@@ -311,6 +486,7 @@ class StorageMaintenanceTests(unittest.TestCase):
             "webrtc_agent_token": "test-scoped-capability",
             "storage_maintenance_enabled": True,
             POLICY: "true",
+            BILLING_FROM: "2026-01-01T00:00:00Z",
         }
 
     def test_authenticated_launch_recovers_only_its_existing_home(self):
@@ -320,6 +496,7 @@ class StorageMaintenanceTests(unittest.TestCase):
                 headers={"Authorization": "Bearer test-launcher-bearer"},
             )
             self.assertFalse(service._storage_maintenance_enabled())
+            self.assertIsNone(service._storage_billing_from())
         self.assertEqual(response.status_code, 200, response.get_json())
         self.assertTrue(response.get_json()["ok"])
         auth_sql, auth_params = io.auth_cur.execute.call_args.args
@@ -331,6 +508,7 @@ class StorageMaintenanceTests(unittest.TestCase):
         mounts = [command[i + 1] for i, arg in enumerate(command[:-1]) if arg == "-v"]
         self.assertEqual(mounts, [VOLUME + ":/home/aXonian"])
         self.assertNotIn(POLICY, " ".join(command))
+        self.assertNotIn(BILLING_FROM, " ".join(command))
         self.assertNotIn(OTHER_WALLET, " ".join(command))
         self.assertEqual(io.output.call_count, 3)
         self.assertTrue(all(OTHER_WALLET not in repr(c) for c in io.output.call_args_list))

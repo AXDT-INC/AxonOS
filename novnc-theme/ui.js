@@ -2842,9 +2842,14 @@ const UI = {
         const limitStr = (limitAbs % 60 === 0)
             ? limitHours + " hour" + (limitHours !== 1 ? "s" : "")
             : limitAbs + " minute" + (limitAbs !== 1 ? "s" : "");
-        const msg = storageEnabled
-            ? _("This stops billing for compute, ends your session, and tears down the desktop container. Your files in the home folder are safely saved (persistent storage is charged at " + storageCost + " minutes per GB/hour, accruing as debt when your balance is empty). To avoid volume deletion, clear your debt before it exceeds " + limitStr + ".")
-            : _("This stops billing, ends your session, and removes your remote desktop. Unsaved work may be lost.");
+        let msg;
+        if (!storageEnabled) {
+            msg = _("This stops billing, ends your session, and removes your remote desktop. Unsaved work may be lost.");
+        } else if (window.axonosStorageIsExempt?.()) {
+            msg = _("This ends your session and stops compute billing. Your home folder stays saved. This wallet is exempt from storage charges.");
+        } else {
+            msg = _("This stops billing for compute, ends your session, and tears down the desktop container. Your files in the home folder are safely saved (persistent storage is charged at " + storageCost + " minutes per GB/hour, accruing as debt when your balance is empty). To avoid volume deletion, clear your debt before it exceeds " + limitStr + ".");
+        }
         const confirmed = await UI.showConfirm(_("End session now?"), msg, {
             confirmText: _("End Session"),
             confirmType: 'danger'
@@ -5137,7 +5142,7 @@ const UI = {
                 ? Math.max(1, Number(window.axonosBillingGpuCount || 1))
                 : 1;
             const storage = window.axonosConfig &&
-                window.axonosConfig.persistent_storage_enabled;
+                window.axonosConfig.persistent_storage_enabled && !window.axonosStorageIsExempt?.();
             rateEl.textContent = gpus + '× rate / min' +
                 (storage ? ' + storage rate' : '');
         }
@@ -5337,6 +5342,7 @@ const UI = {
                 if (!ok) {
                     return;
                 }
+                window.axonosSetStorageBilling?.(wallet, data);
                 // wallet-status canonicalizes concurrent/grace tokens. Keep the
                 // in-memory bearer aligned with the repaired HttpOnly cookie so
                 // heartbeat and WebRTC requests do not continue sending stale T1.

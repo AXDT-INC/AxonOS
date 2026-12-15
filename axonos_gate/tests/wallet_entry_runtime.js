@@ -250,6 +250,33 @@ async function run() {
         b.context.axonosSetIntelligenceAccess(null, null);
         assert.equal(b.window.axonosIntelligenceWallet, '');
     }
+    // Storage protection follows the authenticated wallet across status polls.
+    {
+        const b = browser();
+        const hint = element();
+        const desc = element();
+        b.elements.set('axonos_session_storage_hint', hint);
+        b.elements.set('axonos_wizard_storage_desc', desc);
+        b.context.axonosConfig = {persistent_storage_enabled: true, persistent_storage_gb_hour_cost_minutes: 0.05,
+                                  persistent_storage_min_balance_limit_minutes: -1440};
+        b.context.axonosWizardStorageFloorGb = 10;
+        b.context.axonosWizardStorageFloorResolved = true;
+        vm.runInContext(between('function axonosStorageWalletKey(', 'function axonosReadStoragePreference(')
+            + between('function axonosUpdateStorageSelectionCopy(', 'function axonosResetStorageFloor('), b.context);
+        b.window.verifiedWalletAddress = WALLET;
+        b.window.axonosSetStorageBilling(WALLET, {storage_billing_exempt: true, test_credit_eligible: false});
+        assert.equal(b.window.axonosStorageIsExempt(), true);
+        assert.match(hint.textContent, /exempt from storage charges/);
+        assert.doesNotMatch(hint.textContent, /debt|deletion/);
+        assert.match(desc.textContent, /Compute credits still apply/);
+        b.window.verifiedWalletAddress = OTHER_WALLET;
+        b.window.axonosSetStorageBilling(OTHER_WALLET, {storage_billing_exempt: false});
+        b.window.axonosSetStorageBilling(WALLET, {storage_billing_exempt: true});
+        assert.equal(b.window.axonosStorageIsExempt(), false);
+        assert.match(desc.textContent, /0.05 credits per used GB/);
+        assert.doesNotMatch(hint.textContent, /exempt/);
+        assert.match(hint.textContent, /24 hours/);
+    }
     // Initial/switch-wallet dashboard setup runs synchronously inside wallet
     // verification. An exception here would be caught as failed authentication
     // and erase the freshly verified identity, requiring another signature.

@@ -902,7 +902,7 @@ Copyright (C) 2019 The noVNC Authors
                     </p>
                     <p id="axonos_session_storage_hint" class="axonos-hero__note">
                         Sessions feature <strong>persistent storage</strong> — files in your home folder are
-                        automatically saved for your wallet address between sessions (billed per GB/hour while stored).
+                        automatically saved for your wallet address between sessions.
                         Credits are consumed per GPU per wall-clock minute while active.
                         Top up before expiry (or within 2 hours after) to keep your running session alive. Unused
                         credits remain unspent for subsequent sessions.</p>
@@ -1483,10 +1483,8 @@ Copyright (C) 2019 The noVNC Authors
                                 </div>
                                 <p id="axonos_wizard_storage_desc" class="axonos-storage-slider-desc"
                                     role="status" aria-live="polite">Your home folder is automatically saved to your
-                                    wallet between sessions. Volumes can grow but cannot be reduced; increasing this
-                                    setting permanently raises the minimum capacity for future sessions. Billing is
-                                    based on the data actually stored, at 0.05 credits per used GB/hour while active
-                                    or saved; unused selected capacity is not billed.</p>
+                                    wallet between sessions. Volumes can grow but cannot be reduced. Increasing this
+                                    setting permanently raises the minimum capacity for future sessions.</p>
                                 <input type="range" id="axonos_wizard_storage_slider" class="axonos-storage-slider"
                                     min="10" max="500" step="10" value="100">
                                 <div class="axonos-storage-slider-limits">
@@ -3678,6 +3676,7 @@ Copyright (C) 2019 The noVNC Authors
             axonosSetTestCreditEligibility(false);
             axonosSetGuestInviteEligibility(false);
             window.axonosSetGrantOperator?.(null, null);
+            window.axonosSetStorageBilling?.(null, null);
             axonosSetIntelligenceAccess(null, null);
             if (window.axonosGuestSession) {
                 verifiedWalletAddress = window.axonosGuestSession.address;
@@ -5285,6 +5284,7 @@ Copyright (C) 2019 The noVNC Authors
                         }
                         axonosSetIntelligenceAccess(w, r.ok ? data : null);
                         window.axonosSetGrantOperator?.(w, r.ok ? data : null);
+                        if (r.ok) window.axonosSetStorageBilling?.(w, data);
                         axonosSetTestCreditEligibility(data);
                         axonosSetGuestInviteEligibility(data);
                         // Adopt a rotated token. The HttpOnly cookie follows on
@@ -7607,19 +7607,7 @@ Copyright (C) 2019 The noVNC Authors
                     if (isNaN(axonosConfig.persistent_storage_min_balance_limit_minutes) || axonosConfig.persistent_storage_min_balance_limit_minutes > 0) {
                         axonosConfig.persistent_storage_min_balance_limit_minutes = -1440.0;
                     }
-                    var hintEl = document.getElementById('axonos_session_storage_hint');
-                    if (hintEl) {
-                        if (axonosConfig.persistent_storage_enabled) {
-                            var limitAbs = Math.abs(axonosConfig.persistent_storage_min_balance_limit_minutes);
-                            var limitHours = limitAbs / 60;
-                            var limitStr = (limitAbs % 60 === 0)
-                                ? limitHours + ' hour' + (limitHours !== 1 ? 's' : '')
-                                : limitAbs + ' minute' + (limitAbs !== 1 ? 's' : '');
-                            hintEl.innerHTML = 'Sessions feature <strong style="color:#f2c14e;margin-left:0.3em;">persistent storage</strong> (charged at ' + axonosConfig.persistent_storage_gb_hour_cost_minutes + ' minutes of compute credit per GB/hour) — files in your home folder are automatically saved for your wallet address. If your credit balance runs out, storage costs will accrue as debt. Your volume is deleted if your account debt exceeds ' + limitStr + '. Credits are consumed per GPU per wall-clock minute while active. Top up before expiry (or within 2 hours after) to keep your running session alive.';
-                        } else {
-                            hintEl.innerHTML = 'Sessions are <strong style="color:#f2c14e;margin-left:0.3em;">ephemeral</strong> — files and changes are NOT saved between sessions. Credits are consumed per GPU per wall-clock minute while active. Top up before expiry (or within 2 hours after) to keep your running session alive. Unused credits remain unspent for subsequent sessions. Persistent storage coming soon.';
-                        }
-                    }
+                    axonosUpdateStorageHint();
                     axonosUpdateProfileBurnHint();
                     // Row/panel visibility is owned by the rail toggle. Re-apply it
                     // now that config (which rails are enabled) is known. If no rail
@@ -8890,6 +8878,7 @@ Copyright (C) 2019 The noVNC Authors
                     if (verifyOptions.releaseOnly === true && st < 400) {
                         return true;
                     }
+                    window.axonosSetStorageBilling?.(walletAddress, data);
                     axonosSetIntelligenceAccess(walletAddress, data);
                     if (window.location.search === '?view=intelligence' && data.intelligence_allowed === true) {
                         window.location.replace('/intelligence');
@@ -10505,6 +10494,7 @@ Copyright (C) 2019 The noVNC Authors
             axonosSetTestCreditEligibility(false);
             axonosSetGuestInviteEligibility(false);
             window.axonosSetGrantOperator?.(null, null);
+            window.axonosSetStorageBilling?.(null, null);
             axonosSetIntelligenceAccess(null, null);
             window.axonosAllowVncConnect = false;
             window.axonosPendingResumeClaim = null;
@@ -12828,6 +12818,7 @@ Copyright (C) 2019 The noVNC Authors
             if (label) label.textContent = accountMode ? 'ACCOUNT' : 'WALLET';
             if (description) description.textContent = accountMode ? 'Persistent workspace' : 'Ethereum Mainnet';
             window.axonosSetGrantOperator?.(walletAddress, data);
+            window.axonosSetStorageBilling?.(walletAddress, data);
             axonosSetIntelligenceAccess(walletAddress, data);
             if (window.location.search === '?view=intelligence' && data?.intelligence_allowed === true && !axonosIsGuestAddress(walletAddress)) {
                 window.location.replace('/intelligence');
@@ -13593,6 +13584,42 @@ Copyright (C) 2019 The noVNC Authors
             return String(wallet || '').trim().toLowerCase();
         }
 
+        var axonosStorageExemptWallet = '';
+        function axonosStorageIsExempt() {
+            return !!axonosStorageExemptWallet &&
+                axonosStorageExemptWallet === axonosStorageWalletKey(window.verifiedWalletAddress);
+        }
+        window.axonosStorageIsExempt = axonosStorageIsExempt;
+
+        window.axonosSetStorageBilling = function (wallet, data) {
+            var key = axonosStorageWalletKey(wallet);
+            if (key && key !== axonosStorageWalletKey(window.verifiedWalletAddress)) return;
+            if (key && typeof data?.storage_billing_exempt !== 'boolean') return;
+            var exempt = data?.storage_billing_exempt === true ? key : '';
+            if (axonosStorageExemptWallet === exempt) return;
+            axonosStorageExemptWallet = exempt;
+            axonosUpdateStorageHint();
+            axonosUpdateStorageFloorUi();
+        };
+
+        function axonosUpdateStorageHint() {
+            var hint = document.getElementById('axonos_session_storage_hint');
+            if (!hint) return;
+            if (!axonosConfig.persistent_storage_enabled) {
+                hint.textContent = 'This session is temporary. Files and changes are lost when the session ends.';
+            } else if (axonosStorageIsExempt()) {
+                hint.textContent = 'Your home folder is saved between sessions. This wallet is exempt from storage charges. Compute credits still apply.';
+            } else {
+                var limit = Math.abs(axonosConfig.persistent_storage_min_balance_limit_minutes);
+                var limitText = limit % 60 === 0 ? (limit / 60) + ' hours' : limit + ' minutes';
+                hint.textContent = 'Your home folder is saved between sessions. The standard storage rate is ' +
+                    axonosConfig.persistent_storage_gb_hour_cost_minutes +
+                    ' credits per used GB/hour. Storage charges can accrue as debt when your balance runs out.' +
+                    ' If automatic cleanup is enabled, debt exceeding ' + limitText + ' of credit can lead to volume deletion.';
+            }
+            hint.textContent += ' Active sessions consume compute credits. Top up within two hours of running out to keep your session alive.';
+        }
+
         function axonosReadStoragePreference(wallet) {
             var key = axonosStoragePreferenceKey(wallet);
             if (!key) return null;
@@ -13626,7 +13653,10 @@ Copyright (C) 2019 The noVNC Authors
         function axonosUpdateStorageSelectionCopy(storageGb) {
             var desc = document.getElementById('axonos_wizard_storage_desc');
             if (!desc) return;
-            var billingCopy = ' Billing is based on data actually stored, at 0.05 credits per used GB/hour; unused selected capacity is not billed.';
+            var billingCopy = axonosStorageIsExempt()
+                ? ' This wallet is exempt from storage charges. Compute credits still apply.'
+                : ' Billing is based on data actually stored, at ' + axonosConfig.persistent_storage_gb_hour_cost_minutes +
+                    ' credits per used GB/hour. Any unused selected capacity is not billed.';
             if (!axonosWizardStorageFloorResolved) {
                 desc.textContent = 'Checking this wallet\'s existing persistent-volume capacity before launch.' + billingCopy;
                 return;

@@ -631,6 +631,7 @@ class DeploymentOrchestrationTests(unittest.TestCase):
         for source in [REPO / 'scripts/deploy-production.sh', *REPO.glob('scripts/deploy_production*.py')]:
             shutil.copyfile(source, self.root / 'scripts' / source.name)
         shutil.copyfile(REPO / 'axonos_gate/x_capi.py', self.root / 'axonos_gate/x_capi.py')
+        shutil.copyfile(REPO / 'axonos_gate/wallet_policy.py', self.root / 'axonos_gate/wallet_policy.py')
         for filename in ('docker-compose.yml', 'docker-compose.x-capi.yml'):
             (self.root / filename).write_text('# Synthetic; fake Docker returns in-memory fixture\n')
         (self.root / '.env').write_text('X_CAPI_MODE=off\nUNRELATED_PASSWORD=' + SECRET + '\n')

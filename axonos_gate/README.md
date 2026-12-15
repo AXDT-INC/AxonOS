@@ -16,7 +16,7 @@ AxonLife mobile clients can reuse the gate's wallet identity for private health 
 - **Deposit-credit**: Users deposit ETH, USDC, or AXGT to a configured **revenue wallet**. They submit the **transaction hash**; the backend verifies the tx on-chain (confirmations, contract/value, sender/recipient, amount) and credits prepaid minutes — verified against the ERC-20 **Transfer event log**, not `tx.from`, so smart-account payments are safe. No escrow, no trust in client-reported amounts. (Optional dynamic USD-equivalent pricing adds a server-side price cache in Postgres fed by a Uniswap v3 TWAP + Chainlink ETH/USD, with CoinGecko as fallback/confirmation; see TOKENOMICS.)
 - **x402 rail**: Agent-native HTTP-402 payments — `GET /api/x402/access` returns the requirements, `POST /api/x402/settle` broadcasts an EIP-3009 `transferWithAuthorization` and the gate pays gas from a dedicated low-balance settlement wallet.
 - **Billing**: Active session usage is deducted **incrementally** on each session heartbeat. When remaining minutes reach zero, access is denied until the user deposits again. Unused credits persist.
-- **Persistent Storage Billing**: When offline, users are billed for persistent storage volume usage (defaults to `0.05` minutes per GB/hour). Charges accrue to the balance, allowing it to go negative (accumulating debt). Once the balance falls below a configurable negative debt threshold (default: `-1440.0` minutes / -24 hours), the persistent volume is pruned/deleted immediately to reclaim disk space.
+- **Persistent Storage Billing** charges 0.05 credit-minutes per GB-hour of measured disk usage by default, including while a session is running. The pinned Compose stack leaves billing and automatic deletion paused. See [storage policy](../docs/VOLUME_RETENTION_POLICY.md).
 - **Accounting**: Postgres-backed deposit ledger and audit ledger; all balance changes are logged.
 - **Holder discounts**: AXGT holders receive tiered ETH/USDC price discounts based on on-chain AXGT balance (`discount.py`, `GET /api/discount/quote`).
 - **Guest / demo sessions**: Admin-issued invite tokens can mint wallet-free demo identities (`guest_mode.py`).
@@ -44,8 +44,9 @@ AxonAI shows a waiting indicator until the first text arrives, then displays the
 Paid desktop and SSH workloads survive viewer/SSH disconnection and tab close.
 Use **End session** or **Schedule stop** to bound spending; credit exhaustion follows
 its configured top-up grace. Runtime heartbeat timeout is a separate health check.
-Whitelisted wallets follow the same lifetime and billing rules. Estimates use the
-combined rate of all active sessions; an estimate is never stored as an expiry.
+Whitelisted wallets follow the same session lifetime and compute billing rules.
+They are exempt from storage charges and debt-based volume deletion. Estimates
+use the combined rate of all active sessions and never set a session expiry.
 
 The authenticated `POST /api/session/deadline` API sets/removes a session's explicit
 stop (`stop_at`: Unix seconds or null). Demo deadlines cannot be changed. See
@@ -74,31 +75,33 @@ for migration behavior, warning limitations, and termination diagnostics.
 
 ### Persistent storage
 
+The gate, launcher and manual cleanup script use the configured wallet list
+for storage exemptions. `AXONOS_TEST_CREDIT_WALLETS` takes precedence over
+`AXONOS_WHITELISTED_WALLETS`. Turning off test credit grants leaves storage
+exemptions in place. The launcher records additions and removals on each
+enabled sweep. Removing a wallet starts its billing period at that sweep,
+without charging for the exempt interval or changing the global start.
+Wallet status reports `storage_billing_exempt` separately from test credit
+eligibility.
+
 - `AXGT_PERSISTENT_STORAGE_ENABLED`: Enable user persistent named volumes (default `true`).
-- `AXGT_STORAGE_MAINTENANCE_ENABLED`: Launcher-only automatic storage maintenance (default `true`). Set `false` to skip startup capacity reconciliation and all periodic size-probe mounts, storage charges and debt pruning, while keeping authenticated home recovery/provisioning available. This is independent of `AXGT_PERSISTENT_STORAGE_ENABLED`.
+- `AXGT_STORAGE_MAINTENANCE_ENABLED` controls startup capacity reconciliation and debt pruning. Compose fixes it to `false`.
+- `AXGT_STORAGE_BILLING_FROM` sets a timezone-aware ISO 8601 start time for storage charges. With maintenance off, leaving this empty pauses all background storage work.
 - `AXGT_PERSISTENT_STORAGE_DIR`: Directory on Docker host for backing `.ext4` sparse image files (default `/var/lib/docker/axonos_storage`).
 - `AXGT_PERSISTENT_STORAGE_VOLUME_PREFIX`: Docker volume prefix (default `axgt-user-storage-`).
 - `AXGT_PERSISTENT_STORAGE_MOUNT_PATH`: Mount path inside desktop sessions (default `/home/aXonian`).
 - `AXGT_PERSISTENT_STORAGE_CLEANUP_INTERVAL_SECONDS`: Billing sweep interval (default `3600` / 1 hour).
 - `AXGT_PERSISTENT_STORAGE_MIN_BALANCE_LIMIT_MINUTES`: Max negative credit debt allowed before volume pruning (default `-1440.0`).
-- `AXGT_PERSISTENT_STORAGE_GB_HOUR_COST_MINUTES`: Offline storage charge rate per GB/hour (default `0.05` compute minutes).
+- `AXGT_PERSISTENT_STORAGE_GB_HOUR_COST_MINUTES`: Storage charge rate per GB/hour (default `0.05` compute minutes).
 - **Storage Slider & Dynamic Resizing**: Users configure requested capacity (10 GB – 500 GB, default 100 GB) in the launch wizard. The backend automatically initializes sparse `.ext4` loop images and expands existing volumes online (`truncate` + `losetup -c` + `resize2fs`). Billing is based on actual data stored (`du -s`), not virtual capacity.
 
-The maintenance policy accepts `true/1/yes/on` and `false/0/no/off`, ignoring
-case and surrounding whitespace. Only an **absent** setting defaults to true;
-empty or unrecognized values fail launcher startup and configuration checks.
-Configure it in the operator-controlled launcher environment, not a session
-payload or tenant environment. Compose preserves explicit empty values so they
-cannot silently enable maintenance.
-
-With maintenance disabled, startup does not scan backing images or update
-capacity mappings. An authorized session still operates on its own home: loop
-attachment, capacity recording, creation or explicitly requested growth, and
-normal tenant startup writes remain enabled. Other inactive homes are not
-enumerated or mounted. Session compute accounting and existing capacity floors
-remain unchanged. Re-enabling maintenance resumes the existing billing rules,
-which may charge elapsed storage time (up to the existing seven-day cap) and
-prune at the unchanged debt threshold; review this before enabling it again.
+The launcher accepts `true/1/yes/on` and `false/0/no/off` for maintenance.
+An empty or invalid maintenance value fails startup. If omitted, legacy
+installations retain full maintenance unless a billing start is supplied.
+With maintenance off, owners can still use their homes. A billing start
+authorizes measurement and charges without capacity scans or deletion.
+See the [rollout guide](../docs/PRODUCTION_DEPLOYMENT.md#resuming-storage-billing-without-deletion)
+before enabling billing or changing the start time.
 
 This launcher policy does not constrain manual administrator tools.
 `scripts/prune_user_volumes.py` must not run during a storage-preserving cutover:

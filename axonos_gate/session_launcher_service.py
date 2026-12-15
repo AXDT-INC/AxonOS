@@ -10,9 +10,11 @@ configure gate/session_manager to use:
   AXGT_SESSION_LAUNCHER_TOKEN=<shared-secret>
 """
 
+from datetime import datetime
 import hashlib
 import json
 import logging
+import math
 import os
 import secrets
 import shlex
@@ -24,6 +26,11 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 from flask import Flask, jsonify, request
+
+if __package__:
+    from .wallet_policy import configured_wallets, storage_billing_exempt
+else:
+    from wallet_policy import configured_wallets, storage_billing_exempt
 
 
 _ALLOCATION_KEY_LABEL = "com.axonos.session-allocation-key-sha256"
@@ -120,6 +127,8 @@ def _ephemeral_storage_for_payload(payload: Dict) -> bool:
     return _is_guest_identity(str(payload.get("wallet_address") or ""))
 
 _FORBIDDEN_SESSION_ENV_NAMES = {
+    "AXONOS_TEST_CREDIT_WALLETS",
+    "AXONOS_WHITELISTED_WALLETS",
     "AXGT_ADMIN_SECRET",
     "AXGT_CHALLENGE_DB_URL",
     "AXGT_CONTRACT_ADDRESS",
@@ -129,6 +138,7 @@ _FORBIDDEN_SESSION_ENV_NAMES = {
     "AXGT_SESSION_FILES_KEY",
     "AXGT_SESSION_ID",
     "AXGT_SESSION_LAUNCHER_TOKEN",
+    "AXGT_STORAGE_BILLING_FROM",
     "AXGT_STORAGE_MAINTENANCE_ENABLED",
     "AXGT_WALLET_ADDRESS",
     "AXGT_WEBRTC_AGENT_TOKEN",
@@ -376,13 +386,31 @@ def _storage_maintenance_enabled() -> bool:
     """Operator policy for automatic maintenance, independent of home access."""
     raw = os.getenv("AXGT_STORAGE_MAINTENANCE_ENABLED")
     if raw is None:
-        return True
+        # Preserve legacy installs. A billing start alone must never opt a
+        # launcher into capacity reconciliation or deletion.
+        return not os.getenv("AXGT_STORAGE_BILLING_FROM")
     value = raw.strip().lower()
     if value in ("1", "true", "yes", "on"):
         return True
     if value in ("0", "false", "no", "off"):
         return False
     raise ValueError("AXGT_STORAGE_MAINTENANCE_ENABLED must be true or false")
+
+
+def _storage_billing_from() -> Optional[float]:
+    """None disables billing. An explicit cutover never grants prune permission."""
+    maintenance = _storage_maintenance_enabled()
+    raw = os.getenv("AXGT_STORAGE_BILLING_FROM", "")
+    if not raw:
+        # Keep the existing policy for installations without a billing cutover.
+        return 0.0 if maintenance else None
+    try:
+        start = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if start.tzinfo is not None and start.timestamp() > 0:
+            return start.timestamp()
+    except (ValueError, OverflowError):
+        pass
+    raise ValueError("AXGT_STORAGE_BILLING_FROM requires an ISO 8601 timestamp with a time zone")
 
 
 def _persistent_storage_volume_prefix() -> str:
@@ -1771,7 +1799,7 @@ def _unmanaged_session_container_names() -> Optional[List[str]]:
 def _configuration_errors() -> List[str]:
     errors: List[str] = []
     try:
-        _storage_maintenance_enabled()
+        _storage_billing_from()
     except ValueError as exc:
         errors.append(str(exc))
     if not _image_name():
@@ -2143,224 +2171,239 @@ def list_containers():
 
 
 def _get_volume_size_kb(volume_name: str) -> float:
-    if not _storage_maintenance_enabled():
+    start = _storage_billing_from()
+    if not _persistent_storage_enabled() or start is None or time.time() < start:
         return 0.0
     cmd = [
-        "docker", "run", "--rm",
-        "-v", f"{volume_name}:/volume-data",
-        "alpine", "du", "-s", "/volume-data"
+        "docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
+        "--mount", f"type=volume,source={volume_name},target=/volume-data,readonly,volume-nocopy",
+        "alpine", "du", "-sk", "/volume-data",
     ]
     try:
-        out = subprocess.check_output(cmd, stderr=subprocess.STDOUT, text=True, timeout=15).strip()
-        parts = out.split()
-        if parts:
-            return float(parts[0])
-    except Exception as exc:
+        out = subprocess.check_output(cmd, stderr=subprocess.PIPE, text=True, timeout=15)
+        return int(out.split()[0])
+    except (OSError, subprocess.SubprocessError, IndexError, ValueError) as exc:
         logger.warning("Failed to get volume size for %s: %s", volume_name, exc)
-    return 0.0
+        return 0.0
 
 
-def _volume_created_at_epoch(volume_name: str):
-    """Volume creation time (epoch seconds), or None if it can't be determined."""
+def _volume_created_at_epoch(volume_name: str) -> Optional[float]:
+    """Verify the existing local volume before mounting it for measurement."""
     try:
         out = subprocess.check_output(
-            ["docker", "volume", "inspect", "-f", "{{.CreatedAt}}", volume_name],
-            stderr=subprocess.STDOUT, text=True, timeout=10
-        ).strip()
-        if out:
-            from datetime import datetime
-            return datetime.fromisoformat(out.replace("Z", "+00:00")).timestamp()
-    except Exception as exc:
-        logger.warning("volume inspect CreatedAt failed for %s: %s", volume_name, exc)
-    return None
+            ["docker", "volume", "inspect", volume_name],
+            stderr=subprocess.PIPE, text=True, timeout=10,
+        )
+        volume, = json.loads(out)
+        if volume["Name"] != volume_name or volume["Driver"] != "local":
+            raise ValueError("unexpected volume identity or driver")
+        options = volume.get("Options")
+        if options:
+            # Loop numbers can be reused after a reboot. Never attach a new
+            # loop device or measure a different wallet's image during billing.
+            directory = os.getenv("AXGT_PERSISTENT_STORAGE_DIR", "/var/lib/docker/axonos_storage")
+            image = os.path.join(directory.strip(), volume_name + ".ext4")
+            device = options.get("device", "")
+            if options.get("type") != "ext4" or not device.startswith("/dev/loop"):
+                raise ValueError("unsupported volume options")
+            devices = subprocess.check_output(
+                [_tool_path("losetup"), "-j", image], stderr=subprocess.PIPE, text=True, timeout=5,
+            )
+            if device not in {line.partition(":")[0] for line in devices.splitlines()}:
+                raise ValueError("loop device does not match the wallet image")
+        created = datetime.fromisoformat(volume["CreatedAt"].replace("Z", "+00:00"))
+        if created.tzinfo is None:
+            raise ValueError("missing volume creation time zone")
+        return created.timestamp()
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as exc:
+        logger.warning("Skipping unverified storage volume %s: %s", volume_name, exc)
+        return None
+
+
+def _sync_storage_exemptions(cur) -> None:
+    """Remember transitions independently of Docker availability and wallet debt."""
+    # Serialize first-time table creation and list changes across launchers.
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext('axgt_storage_exemptions'))")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS axgt_storage_exemptions (
+            wallet_address TEXT PRIMARY KEY,
+            exempt BOOLEAN NOT NULL,
+            changed_at DOUBLE PRECISION NOT NULL
+        )
+    """)
+    wallets = sorted(configured_wallets())
+    now = time.time()
+    # Only wallets that have been exempt need a record. An unchanged list
+    # must never advance the billing start, including after a restart.
+    cur.execute(
+        """INSERT INTO axgt_storage_exemptions (wallet_address, exempt, changed_at)
+           SELECT unnest(%s::text[]), TRUE, %s
+           ON CONFLICT (wallet_address) DO UPDATE
+           SET exempt = TRUE, changed_at = EXCLUDED.changed_at
+           WHERE NOT axgt_storage_exemptions.exempt""",
+        (wallets, now),
+    )
+    cur.execute(
+        """UPDATE axgt_storage_exemptions SET exempt = FALSE, changed_at = %s
+           WHERE exempt AND NOT (wallet_address = ANY(%s::text[]))""",
+        (now, wallets),
+    )
+
+
+def _bill_storage_usage(
+    cur, wallet: str, size_kb: float, start: float, now: float,
+    rate: float, prune_below: Optional[float],
+) -> bool:
+    """Debit one wallet in its own transaction. Return whether pruning is due."""
+    if storage_billing_exempt(wallet):
+        return False
+    # Measure before locking. Read both balance and billing history under the
+    # wallet lock so a top-up, heartbeat or overlapping sweep cannot be lost.
+    cur.execute("SELECT pg_advisory_xact_lock_shared(hashtext('axgt_storage_exemptions'))")
+    cur.execute(
+        """SELECT d.remaining_minutes, e.exempt, e.changed_at
+           FROM axgt_deposits d LEFT JOIN axgt_storage_exemptions e
+             ON e.wallet_address = lower(d.wallet_address)
+           WHERE d.wallet_address = %s FOR UPDATE OF d""",
+        (wallet,),
+    )
+    row = cur.fetchone()
+    if row is None or row[1]:
+        return False
+    if row[2] is not None:
+        # The latest removal starts a new period for this wallet only.
+        start = max(start, float(row[2]))
+        if now - start < 60:
+            return False
+    remaining = float(row[0])
+    if prune_below is not None and remaining < prune_below:
+        return True
+    if size_kb <= 0 or rate <= 0:
+        return False
+
+    cur.execute(
+        """SELECT MAX(created_at) FROM axgt_ledger
+           WHERE wallet_address = %s AND created_by = 'volume_billing_daemon'""",
+        (wallet,),
+    )
+    last_charge = cur.fetchone()[0]
+    if last_charge is not None:
+        start = max(start, float(last_charge))
+    if now - start < 60:
+        return False
+    elapsed_hours = min((now - start) / 3600.0, 168.0)
+    size_gb = size_kb / (1024.0 * 1024.0)
+    charge = size_gb * rate * elapsed_hours
+    if not math.isfinite(charge) or charge <= 0:
+        return False
+    remaining -= charge
+    cur.execute(
+        """UPDATE axgt_deposits
+           SET remaining_minutes = %s, consumed_minutes_total = consumed_minutes_total + %s,
+               updated_at = %s WHERE wallet_address = %s""",
+        (remaining, charge, now, wallet),
+    )
+    cur.execute(
+        """INSERT INTO axgt_ledger
+           (wallet_address, event_type, minutes_delta, axgt_delta, balance_after_minutes,
+            notes, created_at, created_by)
+           VALUES (%s, 'usage_deduction', %s, 0, %s, %s, %s, 'volume_billing_daemon')""",
+        (wallet, -charge, remaining, f"Storage charge: {size_gb:.4f} GB x {elapsed_hours:.3f} h", now),
+    )
+    return prune_below is not None and remaining < prune_below
 
 
 def _run_volume_cleanup() -> None:
-    if not _storage_maintenance_enabled():
+    start = _storage_billing_from()
+    if not _persistent_storage_enabled() or start is None or time.time() < start:
         return
     db_url = os.getenv("AXGT_CHALLENGE_DB_URL")
-    if not db_url:
-        logger.warning("Auto volume prune: AXGT_CHALLENGE_DB_URL is not set. Skipping.")
+    prefix = _persistent_storage_volume_prefix()
+    if not db_url or not prefix:
+        logger.warning("Storage sweep requires a database and a nonempty volume prefix")
         return
 
     try:
         import psycopg2
-    except ImportError:
-        logger.warning("Auto volume prune: psycopg2 is not installed. Skipping.")
+        rate = float(os.getenv("AXGT_PERSISTENT_STORAGE_GB_HOUR_COST_MINUTES") or "0.05")
+        if not math.isfinite(rate) or rate < 0:
+            raise ValueError("invalid storage rate")
+        prune_below = None
+        if _storage_maintenance_enabled():
+            prune_below = float(os.getenv("AXGT_PERSISTENT_STORAGE_MIN_BALANCE_LIMIT_MINUTES") or "-1440")
+            if not math.isfinite(prune_below):
+                raise ValueError("invalid storage debt threshold")
+        conn = psycopg2.connect(db_url, connect_timeout=_db_connect_timeout_seconds())
+    except Exception as exc:
+        logger.warning("Could not start storage sweep: %s", exc)
         return
 
-    prefix = _persistent_storage_volume_prefix()
     try:
+        # Commit policy changes even when no volume is listed or a probe fails.
+        with conn, conn.cursor() as cur:
+            _sync_storage_exemptions(cur)
         out = subprocess.check_output(
             ["docker", "volume", "ls", "--filter", f"name={prefix}", "--format", "{{.Name}}"],
-            stderr=subprocess.STDOUT,
-            text=True
-        ).strip()
-        volume_names = [line.strip() for line in out.splitlines() if line.strip()]
-    except Exception as exc:
-        logger.warning("Auto volume prune: Failed to list local docker volumes: %s", exc)
-        return
-
-    if not volume_names:
-        return
-
-    conn = None
-    try:
-        conn = psycopg2.connect(
-            db_url,
-            connect_timeout=_db_connect_timeout_seconds(),
+            stderr=subprocess.PIPE, text=True, timeout=15,
         )
-        conn.autocommit = False
-        with conn.cursor() as cur:
-            cur.execute("SELECT wallet_address, remaining_minutes, updated_at FROM axgt_deposits")
-            rows = cur.fetchall()
-            db_wallets = {
-                "".join(c for c in r[0] if c.isalnum() or c in ("-", "_")).lower(): {
-                    "original": r[0],
-                    "remaining": float(r[1]),
-                    "updated_at": float(r[2])
-                } for r in rows
-            }
-    except Exception as exc:
-        logger.warning("Auto volume prune: Database query failed: %s", exc)
-        return
-    finally:
-        if conn and conn.closed == 0:
-            conn.close()
-
-    cost_per_gb_hour_raw = os.getenv("AXGT_PERSISTENT_STORAGE_GB_HOUR_COST_MINUTES")
-    try:
-        cost_per_gb_hour = float(cost_per_gb_hour_raw) if cost_per_gb_hour_raw else 0.05
-    except ValueError:
-        cost_per_gb_hour = 0.05
-
-    interval_raw = os.getenv("AXGT_PERSISTENT_STORAGE_CLEANUP_INTERVAL_SECONDS")
-    try:
-        interval = float(interval_raw) if interval_raw else 3600.0
-    except ValueError:
-        interval = 3600.0
-
-    min_balance_limit_raw = os.getenv("AXGT_PERSISTENT_STORAGE_MIN_BALANCE_LIMIT_MINUTES")
-    try:
-        min_balance_limit = float(min_balance_limit_raw) if min_balance_limit_raw else -1440.0
-    except ValueError:
-        min_balance_limit = -1440.0
-
-    now = time.time()
-
-    conn = None
-    try:
-        conn = psycopg2.connect(
-            db_url,
-            connect_timeout=_db_connect_timeout_seconds(),
-        )
-        conn.autocommit = False
-        with conn.cursor() as cur:
-            # Anchor each wallet's storage charge to its LAST ledger charge (or the
-            # volume's creation) and bill actual elapsed hours. The old code billed a
-            # fixed `interval/3600` hours per sweep regardless of elapsed time, so the
-            # sweep that runs 30s after every launcher restart charged a full hour —
-            # frequent deploys silently over-billed every wallet with a volume.
+        owners = [name[len(prefix):] for name in out.splitlines() if name.startswith(prefix) and name != prefix]
+        if not owners:
+            return
+        with conn, conn.cursor() as cur:
+            # Never debit two case variants for the same Docker volume.
             cur.execute(
-                """SELECT wallet_address, MAX(created_at) FROM axgt_ledger
-                   WHERE created_by = 'volume_billing_daemon'
-                   GROUP BY wallet_address"""
+                """SELECT MIN(wallet_address) FROM axgt_deposits
+                   WHERE lower(wallet_address) = ANY(%s)
+                   GROUP BY lower(wallet_address) HAVING COUNT(*) = 1""",
+                (owners,),
             )
-            last_charges = {row[0]: float(row[1]) for row in cur.fetchall() or []}
-
-            for volume_name in volume_names:
-                safe_wallet = volume_name[len(prefix):]
-                if safe_wallet not in db_wallets:
+            wallets = cur.fetchall()
+        for (wallet,) in wallets:
+            if storage_billing_exempt(wallet):
+                continue
+            name = prefix + wallet.lower()
+            with _volume_lock(name):
+                created_at = _volume_created_at_epoch(name)
+                if created_at is None:
                     continue
-
-                wallet_info = db_wallets[safe_wallet]
-                original_wallet = wallet_info["original"]
-                remaining = wallet_info["remaining"]
-
-                if remaining < min_balance_limit:
-                    logger.info("Auto volume prune: Pruning volume %s due to balance (%s) exceeding debt limit (%s)", volume_name, remaining, min_balance_limit)
-                    rm_res = _prune_volume(volume_name)
-                    if rm_res.returncode != 0:
-                        logger.warning("Auto volume prune: Failed to remove volume %s: %s", volume_name, rm_res.stderr.strip())
-                    continue
-
-                # Later of last ledger charge / volume creation, so a volume recreated
-                # after its wallet's last charge doesn't inherit the old anchor.
-                anchor = last_charges.get(original_wallet)
-                created_at = _volume_created_at_epoch(volume_name)
-                if created_at is not None:
-                    anchor = max(anchor, created_at) if anchor is not None else created_at
-                if anchor is None:
-                    # No ledger history and no readable creation time: bill one
-                    # interval (legacy behavior) so storage is never free forever.
-                    anchor = now - interval
-                elapsed_hours = max(0.0, (now - anchor) / 3600.0)
-                # Guard against clock skew / bad CreatedAt producing a monster charge.
-                elapsed_hours = min(elapsed_hours, 24.0 * 7)
-                if elapsed_hours * 3600.0 < 60.0:
-                    # Sweep re-ran right after a charge (e.g. daemon restart) — the
-                    # elapsed time rides over to the next sweep instead of rounding up.
-                    continue
-
-                size_kb = _get_volume_size_kb(volume_name)
-                size_gb = size_kb / (1024.0 * 1024.0)
-                charge = size_gb * cost_per_gb_hour * elapsed_hours
-
-                if charge > 0:
-                    new_remaining = remaining - charge
-                    cur.execute(
-                        "UPDATE axgt_deposits SET remaining_minutes = %s, updated_at = %s WHERE wallet_address = %s",
-                        (new_remaining, now, original_wallet)
+                size_kb = _get_volume_size_kb(name)
+                with conn, conn.cursor() as cur:
+                    prune = _bill_storage_usage(
+                        cur, wallet, size_kb, max(start, created_at), time.time(), rate, prune_below,
                     )
-                    cur.execute(
-                        """
-                        INSERT INTO axgt_ledger (wallet_address, event_type, minutes_delta, axgt_delta, balance_after_minutes, notes, created_at, created_by)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                        """,
-                        (original_wallet, "usage_deduction", -charge, 0, new_remaining, f"Offline storage charge: {size_gb:.4f} GB x {elapsed_hours:.3f} h", now, "volume_billing_daemon")
-                    )
-                    logger.info("Auto volume prune: Charged %s for %s offline storage over %.3f h: %s remaining minutes", original_wallet, f"{size_gb:.4f} GB", elapsed_hours, new_remaining)
-
-                    if new_remaining < min_balance_limit:
-                        logger.info("Auto volume prune: Pruning volume %s after charge pushed balance (%s) below debt limit (%s)", volume_name, new_remaining, min_balance_limit)
-                        rm_res = _prune_volume(volume_name)
-                        if rm_res.returncode != 0:
-                            logger.warning("Auto volume prune: Failed to remove volume %s: %s", volume_name, rm_res.stderr.strip())
-
-        conn.commit()
+            if prune and _storage_maintenance_enabled():
+                result = _prune_volume(name)
+                if result.returncode != 0:
+                    logger.warning("Could not prune %s: %s", name, result.stderr.strip())
     except Exception as exc:
-        if conn:
-            conn.rollback()
-        logger.warning("Auto volume prune/billing sweep failed: %s", exc)
+        logger.warning("Storage sweep failed: %s", exc)
     finally:
-        if conn:
-            conn.close()
+        conn.close()
 
 
 def _prune_inactive_volumes_loop() -> None:
-    if not _storage_maintenance_enabled():
+    if _storage_billing_from() is None:
         return
     # Wait for the service to warm up
     time.sleep(30)
-    import time as time_mod
-    while _storage_maintenance_enabled():
+    while _storage_billing_from() is not None:
         try:
             if _persistent_storage_enabled():
                 _run_volume_cleanup()
         except Exception as exc:
-            logger.warning("Auto volume prune loop encountered error: %s", exc)
-        
+            logger.warning("Storage sweep encountered an error: %s", exc)
+
         interval_raw = os.getenv("AXGT_PERSISTENT_STORAGE_CLEANUP_INTERVAL_SECONDS")
         try:
             interval = int(interval_raw) if interval_raw else 3600
         except ValueError:
             interval = 3600
-        time_mod.sleep(max(60, interval))
+        time.sleep(max(60, interval))
 
 
 def main():
     # Validate before any startup reconciliation, background worker or listener.
-    maintenance_enabled = _storage_maintenance_enabled()
+    billing_from = _storage_billing_from()
     host = (os.getenv("AXGT_SESSION_LAUNCHER_BIND_HOST") or "127.0.0.1").strip()
     port_raw = (os.getenv("AXGT_SESSION_LAUNCHER_BIND_PORT") or "8090").strip()
     try:
@@ -2368,18 +2411,17 @@ def main():
     except ValueError:
         port = 8090
 
-    if _persistent_storage_enabled() and maintenance_enabled:
-        synced = _sync_persistent_storage_capacity_records()
-        logger.info("Synchronized %d persistent storage capacity record(s)", synced)
-        import threading
-        t = threading.Thread(target=_prune_inactive_volumes_loop, daemon=True)
-        t.start()
-        logger.info("Started automatic volume pruning background thread")
-    elif not maintenance_enabled:
-        logger.info("Automatic storage maintenance disabled; authenticated home access is unchanged")
+    if _persistent_storage_enabled() and billing_from is not None:
+        maintenance = _storage_maintenance_enabled()
+        if maintenance:
+            synced = _sync_persistent_storage_capacity_records()
+            logger.info("Synchronized %d persistent storage capacity record(s)", synced)
+        threading.Thread(target=_prune_inactive_volumes_loop, daemon=True).start()
+        logger.info("Storage billing worker started (from=%s, pruning=%s)", billing_from, maintenance)
+    else:
+        logger.info("Automatic storage billing and pruning disabled")
 
     if _isolated_networks_enabled():
-        import threading
         network_thread = threading.Thread(
             target=_reconcile_session_networks_loop,
             daemon=True,

@@ -499,6 +499,23 @@ class ResourceAttestationTests(unittest.TestCase):
             self.set_actual_env('axonos-launcher', key, 'prior')
             self.validate()
 
+    def test_storage_worker_requires_current_exemptions_only_when_enabled(self):
+        wallet = '0x' + 'a' * 40
+        services = self.payload['config']['services']
+        for name in ('axonos', 'x-capi-worker', 'axonos-launcher'):
+            services[name]['environment']['AXONOS_TEST_CREDIT_WALLETS'] = wallet
+        launcher = services['axonos-launcher']['environment']
+        launcher['AXGT_STORAGE_MAINTENANCE_ENABLED'] = 'false'
+        self.set_actual_env('axonos-launcher', 'AXGT_STORAGE_MAINTENANCE_ENABLED', 'false')
+        self.validate()
+        launcher['AXGT_STORAGE_BILLING_FROM'] = '2026-01-01T00:00:00Z'
+        self.set_actual_env('axonos-launcher', 'AXGT_STORAGE_BILLING_FROM', launcher['AXGT_STORAGE_BILLING_FROM'])
+        self.rejected()
+        self.set_actual_env('axonos-launcher', 'AXONOS_WHITELISTED_WALLETS', ' ' + wallet.upper())
+        self.validate()
+        self.set_actual_env('axonos-launcher', 'AXONOS_TEST_CREDIT_WALLETS', '0x' + 'b' * 40)
+        self.rejected()
+
     def test_gate_wrong_launcher_endpoint_or_mode_rejected(self):
         for key, value in (('AXGT_SESSION_LAUNCHER_URL', 'http://other:8090'),
                            ('AXGT_SESSION_LAUNCHER_URL', 'http://axonos-launcher:9999'),

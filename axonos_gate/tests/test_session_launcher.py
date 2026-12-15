@@ -871,11 +871,11 @@ class SessionLauncherTests(unittest.TestCase):
         self.assertEqual(size, 102400.0)
         mock_check_output.assert_called_once_with(
             [
-                "docker", "run", "--rm",
-                "-v", "axgt-user-storage-wallet:/volume-data",
-                "alpine", "du", "-s", "/volume-data"
+                "docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
+                "--mount", "type=volume,source=axgt-user-storage-wallet,target=/volume-data,readonly,volume-nocopy",
+                "alpine", "du", "-sk", "/volume-data"
             ],
-            stderr=-2, # subprocess.STDOUT
+            stderr=subprocess.PIPE,
             text=True,
             timeout=15
         )
@@ -913,18 +913,13 @@ class SessionLauncherTests(unittest.TestCase):
 
         import time
         now = time.time()
-        # Mock psycopg2 fetchall responses:
-        # User 0xabc123 has positive balance (5.0), User 0xexpired has debt exceeding threshold (-1500.0)
-        mock_cur.fetchall.side_effect = [
-            [("0xabc123", 5.0, now), ("0xexpired", -1500.0, now)],
-            [("0xabc123", 5.0, now), ("0xexpired", -1500.0, now)]
-        ]
+        mock_cur.fetchall.return_value = [("0xabc123",), ("0xexpired",)]
+        mock_cur.fetchone.side_effect = [(5.0, None, None), (None,), (-1500.0, None, None)]
 
         from session_launcher_service import _run_volume_cleanup
-        _run_volume_cleanup()
-
-        # Verify psycopg2 connection was committed
-        mock_conn.commit.assert_called()
+        with patch("session_launcher_service._volume_created_at_epoch", return_value=now - 3600), \
+             patch("session_launcher_service.time.time", return_value=now):
+            _run_volume_cleanup()
 
         # Checking if UPDATE query and INSERT query were executed for the charged user
         calls = mock_cur.execute.call_args_list
@@ -932,6 +927,8 @@ class SessionLauncherTests(unittest.TestCase):
         ledger_inserts = [c[0][0] for c in calls if "INSERT INTO axgt_ledger" in c[0][0]]
         self.assertEqual(len(db_updates), 1)
         self.assertEqual(len(ledger_inserts), 1)
+        debit = next(c.args[1] for c in calls if "INSERT INTO axgt_ledger" in c.args[0])
+        self.assertEqual(debit[:3], ("0xabc123", -1.0, 4.0))
 
         # Checking if volume prune was called for 0xexpired
         mock_sub_run.assert_any_call(

@@ -315,6 +315,14 @@ def preserved_dependencies(document, dependencies):
     keys.difference_update(EXCLUSIONS)
     require(all(str(expected_launcher.get(key) or '') == str(actual_launcher.get(key) or '') for key in keys),
             'Preserved launcher authentication/configuration differs')
+    # The CAPI audience may change without a launcher release while storage
+    # work is paused. An active worker must have the gate's current exemptions.
+    maintenance = str(actual_launcher.get('AXGT_STORAGE_MAINTENANCE_ENABLED', 'true')).strip().lower()
+    if actual_launcher.get('AXGT_STORAGE_BILLING_FROM') or maintenance in ('true', 'yes', 'on', '1'):
+        from axonos_gate.wallet_policy import configured_wallets
+        require(configured_wallets(gate_env) == configured_wallets(expected_launcher)
+                == configured_wallets(actual_launcher),
+                'Storage billing wallet exemptions differ between gate and launcher')
     token = str(gate_env.get('AXGT_SESSION_LAUNCHER_TOKEN') or '').strip()
     require(bool(token) and hmac.compare_digest(token.encode('utf-8'), str(actual_launcher.get('AXGT_SESSION_LAUNCHER_TOKEN') or '').strip().encode('utf-8')),
             'Gate and preserved launcher authentication differs')

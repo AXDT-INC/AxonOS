@@ -1124,6 +1124,46 @@ It does not rebuild the launcher or replace existing tenant containers. Changes
 to launcher code/dependencies/configuration or the gate/launcher protocol require
 a separately reviewed coordinated procedure; see [Host Launcher](HOST_LAUNCHER.md).
 
+## Resuming storage billing without deletion
+
+The Compose stack pins the launcher image independently of the gate. The
+existing pinned image predates `AXGT_STORAGE_BILLING_FROM` and ignores it.
+Keep billing paused during the launcher upgrade described below.
+
+Use the same `AXONOS_TEST_CREDIT_WALLETS` list on the gate, launcher and
+manual pruning host. If it is empty, all three use `AXONOS_WHITELISTED_WALLETS`.
+The deployment check rejects a preserved launcher with different exemptions
+when storage billing or maintenance is enabled. Compose supplies the list
+through the container environment. Recreate the launcher with the updated
+configuration as a separate step. The standard gate deployment preserves
+the launcher, even with `--with-capi-backend`. Use the coordinated gate and
+CAPI backend rollout for list changes because the worker also reads both
+lists for audience exclusions. A container restart retains its old environment.
+
+Keep `AXGT_STORAGE_BILLING_FROM` unchanged when adding or removing wallets.
+The first enabled sweep that observes a change records it in PostgreSQL.
+Adding a wallet suspends its storage charges and debt pruning. Removing it
+starts a new billing period for that wallet at the observation time. A later
+addition and removal repeats this process. Other wallets keep their billing
+history. The launcher creates `axgt_storage_exemptions` on its first enabled
+sweep and skips billing and pruning if it cannot synchronize the list.
+
+1. Verify the replacement image contains the updated launcher. Confirm the
+   local `alpine` image is available and review volume identities, balances
+   and sample charges. A 20 GB footprint costs 1 credit-minute per hour at
+   the default rate, including time spent in a running session.
+2. Choose a future start time and notify users. Keep maintenance set to
+   `false`. Set `AXGT_STORAGE_BILLING_FROM` on the replacement launcher to
+   the agreed ISO 8601 timestamp with an explicit zone (`Z` or `+05:30`).
+   A past timestamp can cause immediate catch-up charges.
+3. Verify the launcher logs show the intended start and `pruning=False`.
+   Check the first `volume_billing_daemon` deductions against [measured usage
+   and elapsed time](VOLUME_RETENTION_POLICY.md). The first eligible sweep
+   measures active and inactive homes with a read-only container mount.
+4. Keep the timestamp fixed across normal restarts. To pause again, clear
+   the start with maintenance still off and recreate the launcher. Choose a
+   fresh future timestamp for each resumption to exclude the paused interval.
+
 ## Preserving inactive homes during a coordinated launcher upgrade
 
 Persistent-home availability and automatic launcher maintenance have separate
@@ -1133,22 +1173,16 @@ replacement launcher's operator-controlled configuration to:
 ```text
 AXGT_PERSISTENT_STORAGE_ENABLED=true
 AXGT_STORAGE_MAINTENANCE_ENABLED=false
+AXGT_STORAGE_BILLING_FROM=
 ```
 
-The maintenance setting defaults to **true when absent**, preserving existing
-behavior. It accepts `true/1/yes/on` or `false/0/no/off` (case-insensitive, trimmed).
-Empty/invalid values fail startup and configuration checks. Compose deliberately
-uses `${AXGT_STORAGE_MAINTENANCE_ENABLED-true}`, without `:`, so an explicit empty
-value reaches that validation. This policy is launcher-only; tenants and session
-payloads cannot override it. Older launcher images do not implement the setting
-and must not be used for a storage-preserving cutover.
+Compose pins maintenance to `false`. An empty billing start keeps the
+billing worker stopped in this mode. Together these settings skip startup
+capacity reconciliation, scheduled measurements, charges and automatic
+debt pruning. The launcher rejects an invalid maintenance value or a
+nonempty billing start without a time zone. Only operators can configure
+these settings. Tenant session payloads cannot override them.
 
-Disabled maintenance skips both startup capacity reconciliation (backing-image
-scan, ext4 metadata probes and capacity-record upserts) and the periodic storage
-billing/pruning worker, including its initial sweep, read-write size-probe
-mounts and debt-triggered Docker-volume removals. Those background paths do not
-delete backing images or resize filesystems; filesystem creation/growth and
-loop attachment belong to the explicitly authorized session launch path.
 An authenticated owner can still recover/use their matching home, record its
 capacity, or request provisioning/growth. Startup does not rewrite inactive
 wallets' storage mappings merely because maintenance is disabled. Session
@@ -1162,8 +1196,9 @@ remains enabled. Tenant startup/file operations affect only the selected home
 under the existing session authorization rules.
 
 Before shutdown, verify the **rendered** Compose configuration explicitly has
-maintenance `false` and persistence `true` for the launcher. Record all wallet
-volume names, driver/options/creation metadata, backing-image paths and
+maintenance `false`, persistence `true` and an empty billing start for the
+launcher. Record all wallet volume names, driver/options/creation metadata,
+backing-image paths and
 device/inode identity, logical/allocated sizes, ownership and timestamps, loop
 associations and database storage mappings. Inventory unmatched/legacy entries
 too; do not mount them or copy every inactive home. Before the launcher-start
@@ -1175,10 +1210,9 @@ Do not automatically re-enable maintenance after deployment.
 The existing explicit provisioning path can create a missing backing image and
 replace a mismatched volume definition. Review legacy/unmatched entries before
 their owners launch; this policy preserves inactive homes but does not repair or
-certify legacy storage. Disabling the worker also pauses sweep-based storage
-charges. Explicitly re-enabling it can bill elapsed time under the existing
-seven-day cap and prune at the unchanged debt limit; review balances and storage
-before doing so.
+certify legacy storage. Full maintenance can charge up to seven days of
+elapsed usage and remove volumes below the debt limit. Keep it disabled
+when resuming billing alone.
 
 Build and validate a new gate/launcher pair from the committed storage fix before
 cutover. Keep private immutable image identities and production-equivalent full

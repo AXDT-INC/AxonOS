@@ -7,9 +7,13 @@ and prunes their persistent Docker storage volumes to reclaim disk space.
 
 import argparse
 import os
+from pathlib import Path
 import sys
 import time
 import subprocess
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from axonos_gate.wallet_policy import storage_billing_exempt
 
 try:
     import psycopg2
@@ -37,7 +41,12 @@ def get_debt_limit_exceeded_wallets(db_url: str, min_balance_limit: float):
                 (min_balance_limit,)
             )
             rows = cur.fetchall()
-            return [{"wallet": r[0], "remaining": r[1], "updated_at": r[2]} for r in rows]
+            # Check the same normalized owner that names the Docker volume.
+            return [
+                {"wallet": wallet, "remaining": remaining, "updated_at": updated_at}
+                for wallet, remaining, updated_at in rows
+                if not storage_billing_exempt(sanitize_wallet(wallet))
+            ]
     except Exception as exc:
         print(f"Database error: {exc}", file=sys.stderr)
         return []
@@ -99,7 +108,12 @@ def main():
     if not db_url:
         print("Error: AXGT_CHALLENGE_DB_URL environment variable is not set.", file=sys.stderr)
         sys.exit(1)
-        
+    # A host shell may have just the database URL. It cannot infer which
+    # homes are protected from debt, even when the launcher has the list.
+    if not any(key in os.environ for key in ("AXONOS_TEST_CREDIT_WALLETS", "AXONOS_WHITELISTED_WALLETS")):
+        parser.error("Supply the launcher's wallet list before scanning homes. "
+                     "Use an explicit empty AXONOS_TEST_CREDIT_WALLETS if there are no exemptions.")
+
     print(f"Querying database for wallets with balance below debt limit ({args.debt_limit} minutes)...")
     
     expired_users = get_debt_limit_exceeded_wallets(db_url, args.debt_limit)

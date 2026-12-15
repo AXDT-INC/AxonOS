@@ -117,8 +117,10 @@ services:
       AXGT_HOST_SESSION_CONTAINER_SHM_SIZE: ${AXGT_HOST_SESSION_CONTAINER_SHM_SIZE:-32g}
       AXGT_HOST_SESSION_LXCFS_DIR: ${AXGT_HOST_SESSION_LXCFS_DIR:-}
       AXGT_PERSISTENT_STORAGE_ENABLED: "true"
-      # Preserve explicit empty values so the launcher rejects invalid policy.
+      # Keep automatic pruning and startup reconciliation off. Billing requires
+      # a separately upgraded launcher and an explicit, timezone-aware start.
       AXGT_STORAGE_MAINTENANCE_ENABLED: "false"
+      AXGT_STORAGE_BILLING_FROM: ${AXGT_STORAGE_BILLING_FROM-}
       AXGT_PERSISTENT_STORAGE_VOLUME_PREFIX: ${AXGT_PERSISTENT_STORAGE_VOLUME_PREFIX:-axgt-user-storage-}
       AXGT_PERSISTENT_STORAGE_MOUNT_PATH: ${AXGT_PERSISTENT_STORAGE_MOUNT_PATH:-/home/aXonian}
       AXGT_PERSISTENT_STORAGE_CLEANUP_INTERVAL_SECONDS: ${AXGT_PERSISTENT_STORAGE_CLEANUP_INTERVAL_SECONDS:-3600}

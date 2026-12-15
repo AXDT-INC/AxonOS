@@ -14,10 +14,14 @@ import re
 import secrets
 import time
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
-from functools import lru_cache
 from typing import Any, Dict, Optional, Tuple
 
 import requests
+
+if __package__:
+    from .wallet_policy import configured_wallets, storage_billing_exempt
+else:
+    from wallet_policy import configured_wallets, storage_billing_exempt
 
 logger = logging.getLogger(__name__)
 
@@ -763,6 +767,7 @@ def get_wallet_access_status(wallet_address: str, consume_usage: bool = False) -
     test_credit_policy: Dict[str, Any] = {
         "test_credit_eligible": test_credit_eligible,
         "is_whitelisted": test_credit_eligible,
+        "storage_billing_exempt": storage_billing_exempt(wallet_address),
         "intelligence_allowed": intelligence_wallet_allowed(wallet_address),
     }
     if test_credit_eligible:
@@ -896,25 +901,11 @@ _TEST_CREDIT_RAILS = frozenset({"axgt", "eth", "usdc"})
 _TEST_CREDIT_REQUEST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
 
 
-@lru_cache(maxsize=4)
-def _parse_test_credit_wallets(raw: str) -> frozenset:
-    return frozenset(w.strip().lower() for w in raw.split(",") if w.strip())
-
-
 def test_credits_enabled() -> bool:
     """Explicit fail-closed switch for token-free test credits."""
     return (os.getenv("AXONOS_TEST_CREDITS_ENABLED") or "").strip().lower() in (
         "1", "true", "yes", "on",
     )
-
-
-def _test_credit_wallet_list_raw() -> str:
-    # AXONOS_WHITELISTED_WALLETS is a wallet-list compatibility alias only.
-    # Its presence must never turn the feature on by itself.
-    preferred = (os.getenv("AXONOS_TEST_CREDIT_WALLETS") or "").strip()
-    if preferred:
-        return preferred
-    return (os.getenv("AXONOS_WHITELISTED_WALLETS") or "").strip()
 
 
 def intelligence_public_access() -> bool:
@@ -925,7 +916,7 @@ def intelligence_wallet_allowed(wallet_address: str) -> bool:
     wallet = (wallet_address or "").strip().lower()
     if not validate_wallet_address(wallet) or _is_guest_identity(wallet):
         return False
-    return intelligence_public_access() or wallet in _parse_test_credit_wallets(_test_credit_wallet_list_raw())
+    return intelligence_public_access() or wallet in configured_wallets()
 
 
 def is_wallet_whitelisted(wallet_address: str) -> bool:
@@ -933,10 +924,7 @@ def is_wallet_whitelisted(wallet_address: str) -> bool:
     wallet = (wallet_address or "").strip().lower()
     if not test_credits_enabled() or not validate_wallet_address(wallet):
         return False
-    raw = _test_credit_wallet_list_raw()
-    if not raw:
-        return False
-    return wallet in _parse_test_credit_wallets(raw)
+    return wallet in configured_wallets()
 
 
 def _bounded_test_credit_float(
