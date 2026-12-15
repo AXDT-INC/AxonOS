@@ -705,10 +705,16 @@ the AxonLife pilot.
       emulator clock was about 0.6 seconds behind the Mac. A separate check
       showed 180 seconds remaining, and sign-in succeeded on retry. Timing
       from the failed attempt is unavailable, so its cause is unconfirmed.
-- [ ] Verify real email and Google callbacks on signed iOS and Android builds
-      with an allowlisted account. Test pilot denial, expiry and continued
-      access with an existing Web3 session. Confirm the intended registration
-      policy in Privy separately from the pilot roster for OAuth access.
+- [x] Close the AxonVault hosted email sign-in and device-pairing pilot as
+      passed on 15 December 2026 with AxonLife `1e1b4c2`. Both mobile browser
+      callbacks returned to AxonLife. The Android emulator approved the iOS
+      simulator, which installed the sync key. Both displayed the same Vault
+      account ID. A gate-only roster refresh would remove the test identity.
+- [ ] Verify email and Google OAuth on release-signed builds on physical
+      Android and iOS devices with an allowlisted account. Test pilot denial,
+      expiry and continued access with an existing Web3 session. Confirm the
+      intended registration policy in Privy separately from the pilot roster
+      for OAuth access.
 - [x] Build and validate the private gate and issuer images for `1148b8a`.
 - [x] Package and deploy the issuer and Vault images from `ab3ed47` in pilot
       mode. The isolated image switch and rollback preserved a device session,
