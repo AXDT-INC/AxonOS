@@ -690,8 +690,21 @@ the AxonLife pilot.
       enrolled, the next received HTTP 429, and an existing account signed in.
 - [ ] Before opening production enrollment, assess expected load and how to
       prevent a single registrant from claiming many of the available slots.
-- [ ] In AxonLife, add the system-browser OAuth code flow with S256 alongside
-      wallet sign-in. The Android and iOS clients currently use wallet proofs.
+- [x] AxonLife `fdbf577` added hosted OAuth sign-in with S256 on Android and
+      iOS alongside the built-in wallet grant.
+- [x] Deploy the pilot issuer's account retry and return page. Isolated Compose
+      tests cover a denied wallet, a denied Privy account, roster removal during
+      consent, and returning the original state without issuing a code.
+- [x] AxonLife `f0fa42f` passed primary-device replacement and reconnect after
+      a lost reply on an Android emulator and an iOS simulator using disposable
+      Compose storage. In the production pilot, hosted and built-in wallet
+      sign-in on both platforms reached the same enrolled Vault account.
+- [ ] If Android built-in wallet sign-in reports early expiry again, capture
+      the seconds remaining at challenge receipt, whether the PIN prompt
+      appeared, and the elapsed time until approval. During the Mac test the
+      emulator clock was about 0.6 seconds behind the Mac. A separate check
+      showed 180 seconds remaining, and sign-in succeeded on retry. Timing
+      from the failed attempt is unavailable, so its cause is unconfirmed.
 - [ ] Verify real email and Google callbacks on signed iOS and Android builds
       with an allowlisted account. Test pilot denial, expiry and continued
       access with an existing Web3 session. Confirm the intended registration

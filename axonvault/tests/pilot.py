@@ -1,5 +1,6 @@
 """Exercise roster changes at each boundary in a disposable Compose realm."""
 import hashlib
+import html
 import os
 import re
 import secrets
@@ -31,7 +32,12 @@ def approval(web, expected=200, platform="android"):
                   code_challenge=b64(hashlib.sha256(verifier.encode()).digest()))
     response = http("GET", "/oauth/authorize", expected, session=web, params=params)
     if expected == 403:
-        assert response.json() == {"error": "access_denied"}
+        assert 'name="ticket"' not in response.text and 'no-store' in response.headers['Cache-Control']
+        href = html.unescape(re.search(r'id="cancel" href="([^"]+)"', response.text)[1])
+        callback, query = href.split("?", 1)
+        assert callback == CALLBACK and parse_qs(query) == {"error": ["access_denied"], "state": [state]}
+        retry = urlsplit(html.unescape(re.search(r'id="reload" href="([^"]+)"', response.text)[1]))
+        assert retry.path == "/oauth/authorize" and parse_qs(retry.query) == {k: [v] for k, v in params.items()}
         return
     ticket = re.search(r'name="ticket" value="([\w-]+)"', response.text)[1]
     return dict(ticket=ticket, decision="allow"), verifier, state

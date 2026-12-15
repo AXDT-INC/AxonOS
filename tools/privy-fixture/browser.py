@@ -445,8 +445,26 @@ def test_sign_in_only():
     assert js(config)['account_sign_in'] is True
     client = 'io.axondao.axonlife.android'
     params.update(client_id=client, state=uuid.uuid4().hex)
+    pilot = os.environ.get('AXON_VAULT_ACCESS_MODE') != 'public'
+    def check_denial():
+        wait("document.querySelector('#cancel')?.textContent === 'Return to AxonLife'")
+        callback, query = js("document.querySelector('#cancel').href").split('?', 1)
+        assert callback == issuer.CALLBACK and parse_qs(query) == {'state': [params['state']], 'error': ['access_denied']}
+        assert js("!document.querySelector('#approval') && !document.querySelector('[name=ticket]')")
+        assert dict(js("Array.from(new FormData(document.querySelector('#privy-login')))")) == params
+        assert workspace_cookie() == external
+    if pilot:
+        Path('/tmp/pilots').write_text('[]')
+        post('/url', url=ORIGIN+authorize())
+        check_denial()
     start_login()
     js("document.querySelector('[data-provider=google]').click()")
+    if pilot:
+        check_denial()
+        Path('/tmp/pilots').write_text(json.dumps([expected_sub]))
+        js("document.querySelector('#privy-login button').click()")
+        wait("document.querySelector('#email')?.offsetWidth>0")
+        js("document.querySelector('[data-provider=google]').click()")
     wait("document.querySelector('#approval [name=privy]')?.value === '1'")
     assert workspace_cookie() == external
     if os.environ.get('AXON_VAULT_ACCESS_MODE') == 'public':
@@ -454,11 +472,17 @@ def test_sign_in_only():
         print('PASS unlisted Privy user reaches consent in public mode')
     else:
         Path('/tmp/pilots').write_text(json.dumps([external_sub]))
-        assert js("""fetch('/oauth/authorize',{method:'POST',body:new URLSearchParams({
-            ticket:document.querySelector('[name=ticket]').value,privy:'1',decision:'allow'
-        })}).then(r=>r.status)""") == 403
+        ticket = js("document.querySelector('[name=ticket]').value")
+        js("document.querySelector('#approval [value=allow]').click()")
+        check_denial()
         Path('/tmp/pilots').write_text(json.dumps([expected_sub, external_sub]))
-        print('PASS pilot removal during Privy consent')
+        assert js("fetch('/oauth/authorize',{method:'POST',body:new URLSearchParams({ticket:'"
+                  + ticket + "',privy:'1',decision:'allow'})}).then(r=>r.status)") == 400
+        js("document.querySelector('#privy-login button').click()")
+        wait("document.querySelector('#email')?.offsetWidth>0")
+        js("document.querySelector('[data-provider=google]').click()")
+        wait("document.querySelector('#approval [name=privy]')?.value === '1'")
+        print('PASS state-bound pilot denial, alternative sign-in and consumed approval ticket')
     js("document.querySelector('#approval [value=allow]').click()")
     wait("document.querySelector('#return')?.href")
     result = parse_qs(urlsplit(js("document.querySelector('#return').href")).query)

@@ -223,6 +223,21 @@ def create_app():
             abort(400)
         return p
 
+    def authorization_page(p, *, address=None, ticket=None, resumed=False, denied=False):
+        g.style_nonce = secrets.token_urlsafe(24)
+        g.nonce = secrets.token_urlsafe(24)
+        cancel = CALLBACK + "?" + urlencode({"error": "access_denied", "state": p["state"]})
+        return render_template("authorize.html", address=address, ticket=ticket, nonce=g.nonce,
+                               cancel=cancel, platform=CLIENTS[p["client_id"]], resumed=resumed,
+                               denied=denied, retry="/oauth/authorize?" + urlencode(p) if denied else None,
+                               login_params=p if (denied or not resumed) and privy_available() else None)
+
+    def pilot_denial(client, challenge, state):
+        # Only values from a validated request or its bound grant reach the retry form.
+        p = dict(response_type="code", client_id=client, redirect_uri=CALLBACK, resource=AUDIENCE,
+                 scope=SCOPE, code_challenge_method="S256", code_challenge=challenge, state=state)
+        return authorization_page(p, denied=True), 403
+
     @app.get("/oauth/authorize")
     def authorize():
         resume = request.query_string == b"resume=privy"
@@ -248,19 +263,14 @@ def create_app():
         if address:
             sub = subject(address)
             if not account_allowed(sub):
-                return jsonify(error="access_denied"), 403
+                return pilot_denial(p["client_id"], p["code_challenge"], p["state"])
             ticket = secrets.token_urlsafe(32)
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute("DELETE FROM grants WHERE expires <= ?", (now,))
                 db.execute("INSERT INTO grants VALUES (?,?,?,?,?,?,?,NULL)",
                            (digest(ticket), browser, sub, p["client_id"], p["code_challenge"],
                             p["state"], deadline))
-        g.style_nonce = secrets.token_urlsafe(24)
-        g.nonce = secrets.token_urlsafe(24)
-        cancel = CALLBACK + "?" + urlencode({"error": "access_denied", "state": p["state"]})
-        return render_template("authorize.html", address=address, ticket=ticket, nonce=g.nonce,
-                               cancel=cancel, platform=CLIENTS[p["client_id"]], resumed=resume,
-                               login_params=p if not resume and privy_available() else None)
+        return authorization_page(p, address=address, ticket=ticket, resumed=resume)
 
     @app.post("/oauth/authorize")
     def decide():
@@ -297,20 +307,21 @@ def create_app():
             if not address:
                 abort(401)
             browser, sub = digest(request.cookies[cookie_name]), subject(address)
-        if p["decision"] == "allow" and not account_allowed(sub):
-            return jsonify(error="access_denied"), 403
         lookup = (digest(p["ticket"]), browser, sub, now)
-        where = " WHERE ticket=? AND browser=? AND subject=? AND expires>? AND code IS NULL RETURNING state"
+        where = " WHERE ticket=? AND browser=? AND subject=? AND expires>? AND code IS NULL"
+        allowed = p["decision"] == "allow" and account_allowed(sub)
         with closing(sqlite3.connect(database)) as db, db:
-            if p["decision"] == "allow":
-                row = db.execute("UPDATE grants SET code=?, expires=?" + where,
+            if allowed:
+                row = db.execute("UPDATE grants SET code=?, expires=?" + where + " RETURNING state",
                                  (digest(code), now + 60, *lookup)).fetchone()
                 result = {"code": code}
             else:
-                row = db.execute("DELETE FROM grants" + where, lookup).fetchone()
+                row = db.execute("DELETE FROM grants" + where + " RETURNING state,client,challenge", lookup).fetchone()
                 result = {"error": "access_denied"}
         if not row:
             abort(400)
+        if p["decision"] == "allow" and not allowed:
+            return pilot_denial(row[1], row[2], row[0])
         callback = CALLBACK + "?" + urlencode({**result, "state": row[0]})
         # Some system browsers require a user gesture for a private-use URI.
         # The browser response gives that gesture a first-party, no-store page.

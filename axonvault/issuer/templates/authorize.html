@@ -11,7 +11,9 @@
   {% from "mobile-style.html" import brand with context %}
   {{ brand() }}
   <h1>Sign in to AxonLife</h1>
-  {% if address %}
+  {% if denied %}
+  <p>This account isn’t on the AxonVault pilot list. Try an approved account or return to AxonLife.</p>
+  {% elif address %}
   {% if resumed %}
   <p>Continue with the account you just verified?</p>
   {% else %}
@@ -45,7 +47,7 @@
     <summary class="axonos-cta axonos-cta--ghost">Use an AxonOS wallet</summary>
     <p>Sign a one-time message to verify your wallet.</p>
     <button class="axonos-cta axonos-cta--primary" id="connect" type="button" hidden>Connect wallet</button>
-    <p>Already signed in? <a href="">Reload this page</a> or open <a href="/" target="_blank" rel="noopener noreferrer">AxonOS wallet sign-in</a>.</p>
+    <p>Already signed in? <a id="reload" href="{{ retry or '' }}">Reload this page</a> or open <a href="/" target="_blank" rel="noopener noreferrer">AxonOS wallet sign-in</a>.</p>
     <form id="start">
       <label>Public wallet address <input id="wallet" required pattern="0x[0-9A-Fa-f]{40}" autocomplete="off"></label>
       <button class="axonos-cta axonos-cta--ghost">Get sign-in message</button>
@@ -58,7 +60,7 @@
     </form>
     <p role="status" id="status"></p>
   </details>
-  <a class="cancel" href="{{ cancel }}">Cancel and return to AxonLife</a>
+  <a class="cancel" id="cancel" href="{{ cancel }}">{{ 'Return to AxonLife' if denied else 'Cancel and return to AxonLife' }}</a>
   <script nonce="{{ nonce }}">
     const byId = id => document.getElementById(id);
     let address, message;
@@ -75,7 +77,7 @@
         body: JSON.stringify({wallet_address:candidate, message:challengeText, signature})
       });
       if (!response.ok) throw new Error();
-      location.reload();
+      location.replace(byId('reload').href);
     }
     if (typeof window.ethereum?.request === 'function') {
       byId('connect').hidden = false;
