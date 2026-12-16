@@ -47,6 +47,8 @@ function browser(enabled = true) {
             axgt_direct_deposits_enabled: true },
         axonosActivePayRail: 'card', axonosSelectedPaymentToken: 'card',
         axonosSelectedGpuProfile: 'small', axonosCurrentWizardStep: 3,
+        axonosWizardReview: { wallet, action: 'pay' }, axonosGpuWeightedBillingEnabled: () => true,
+        axonosGoToWizardStep: step => { state.step = step; },
         axonosGuestActive: () => false,
         axonosBeginPaymentOperation: () => ({ generation: ++state.operation }),
         axonosPaymentOperationIsCurrent: op => op.generation === state.operation && context.window.verifiedWalletAddress === wallet,
@@ -72,7 +74,7 @@ function browser(enabled = true) {
     });
     vm.runInContext(between('var axonosCardCheckoutBusy =', 'var cardInput ='), context);
     vm.runInContext(between('function axonosPayRailAvailability(', 'var payEthInput ='), context);
-    vm.runInContext(between('function axonosUpdatePayCalculator(', '/** Debounced live quote'), context);
+    vm.runInContext(between('function axonosWizardRates(', '/** Debounced live quote'), context);
     context.axonosRestoreCardWizard = (...args) => state.restored.push(args);
     return { context, state, element };
 }
@@ -196,6 +198,7 @@ async function main() {
         assert.equal(s.refreshes, 1);
         assert.equal(s.balance, 2999); // Existing authoritative balance, not 3000.
         assert.equal(c.axonosCardWizardFunded, true);
+        assert.equal(s.step, 3);
         assert.equal(element('axonos_wizard_rail_balance').textContent, '2999 cr');
         assert.equal(new URL(c.window.location.href).searchParams.has('payment_id'), false);
         assert.ok(s.requests.every(x => x.url.startsWith('/api/payments/stripe/status?') && !x.options.body));

@@ -1520,8 +1520,8 @@ Copyright (C) 2019 The noVNC Authors
 
                         <!-- Step 3: Pay -->
                         <div class="axonos-wizard-pane" id="axonos_wizard_pane_pay">
-                            <h2 class="axonos-wizard-title">Add credits & launch</h2>
-                            <p class="axonos-wizard-subtitle">Credits represent minutes of compute. Unused credits carry over to future sessions.</p>
+                            <h2 class="axonos-wizard-title">Session credits</h2>
+                            <p class="axonos-wizard-subtitle">Granted and purchased credits share one balance. Unused credits carry over to future sessions.</p>
 
                             <!-- Wallet list if not connected -->
                             <div id="axonos_wizard_wallet_unconnected" class="axonos-wallet-state"
@@ -1575,11 +1575,21 @@ Copyright (C) 2019 The noVNC Authors
 
                             <!-- Connected payment card -->
                             <div id="axonos_wizard_wallet_connected" style="display: none;">
+                                <div class="axonos-deposit-input-card">
+                                    <div class="axonos-deposit-input-label">Available credits</div>
+                                    <div role="status" aria-live="polite" aria-atomic="true">
+                                        <strong id="axonos_wizard_available" style="font-size:1.55rem;color:#77ebce"></strong>
+                                        <p id="axonos_wizard_credit_note" style="margin:8px 0 0;color:#c7cce0;line-height:1.5"></p>
+                                    </div>
+                                    <button type="button" id="axonos_wizard_topup_toggle" hidden
+                                        class="axonos-deposit-quick-btn" style="margin-top:14px;padding:10px 16px"
+                                        aria-controls="axonos_wizard_payment" aria-expanded="false">Top up credits</button>
+                                </div>
+                                <div id="axonos_wizard_payment" hidden>
                                 <!-- Payment method selector -->
                                 <p id="axonos_account_buy" hidden>
-                                    Launch with your existing credits or
-                                    <a href="/account/sign-in" target="_blank" rel="noopener" style="color:#bdb5ff">manage purchases</a>
-                                    in a new tab. Return here after adding credits.
+                                    <a href="/account/sign-in" target="_blank" rel="noopener" style="color:#bdb5ff">Manage purchases</a>
+                                    in a new tab, then return here to check your balance.
                                 </p>
                                 <div class="axonos-wizard-token-tabs">
                                     <button type="button" class="axonos-wizard-token-tab" data-token="balance" style="display:none;">Credits</button>
@@ -1597,8 +1607,8 @@ Copyright (C) 2019 The noVNC Authors
                                 <div class="axonos-deposit-input-card">
                                     <div id="axonos_wizard_pay_label" class="axonos-deposit-input-label">Amount to deposit</div>
                                     <div class="axonos-deposit-input-field-wrap">
-                                        <input type="text" id="axonos_wizard_pay_amount"
-                                            class="axonos-deposit-input-field" inputmode="decimal" value="5">
+                                        <input type="text" id="axonos_wizard_pay_amount" aria-labelledby="axonos_wizard_pay_label axonos_wizard_pay_ticker"
+                                            aria-describedby="axonos_wizard_pay_message" class="axonos-deposit-input-field" inputmode="decimal" value="5">
                                         <span id="axonos_wizard_pay_ticker"
                                             class="axonos-deposit-input-ticker">USDC</span>
                                     </div>
@@ -1650,12 +1660,14 @@ Copyright (C) 2019 The noVNC Authors
                                             <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.5" />
                                         </svg>
                                     </div>
-                                    <p id="axonos_wizard_crypto_banner" class="axonos-pay-banner__text">Ready to pay <span id="axonos_wizard_pay_desc"
-                                            class="axonos-pay-banner__highlight">~5 USDC</span> from your wallet.
+                                    <p id="axonos_wizard_crypto_banner" class="axonos-pay-banner__text">Confirm <span id="axonos_wizard_pay_desc"
+                                            class="axonos-pay-banner__highlight"></span> in your wallet to add credits.
                                         Already holding AXGT? Your discount is applied automatically.</p>
                                     <p id="axonos_wizard_card_banner" class="axonos-pay-banner__text" style="display:none;">
                                         Pay with card at standard USD pricing. Payments processed securely by Stripe.
                                         Credits go to your verified AxonOS wallet after payment confirmation.</p>
+                                    <p id="axonos_wizard_pay_message" class="axonos-pay-banner__text" role="status" hidden></p>
+                                </div>
                                 </div>
                                 </div>
 
@@ -1663,7 +1675,7 @@ Copyright (C) 2019 The noVNC Authors
                                     <div>
                                         <strong>Release-test credit</strong>
                                         <p>Enter the test credits to add to this signed-in wallet on each
-                                            click. The payment buttons above always submit real payments.</p>
+                                            click. Test credits do not require a wallet transaction.</p>
                                     </div>
                                     <button type="button" id="axonos_wizard_test_credit_btn"
                                         class="axonos-test-credit-btn">Use test credit</button>
@@ -5294,7 +5306,7 @@ Copyright (C) 2019 The noVNC Authors
                         if (r.ok && typeof data.auth_token === 'string' && data.auth_token) {
                             window.verifiedWalletAuthToken = data.auth_token;
                         }
-                        return { ok: r.ok, data: data };
+                        return { ok: r.ok, status: r.status, data: data };
                     });
                 }),
                 15000,
@@ -8921,7 +8933,7 @@ Copyright (C) 2019 The noVNC Authors
 
         var axonosPaymentOperationGeneration = 0;
 
-        function axonosBeginPaymentOperation(wallet, token) {
+        function axonosBeginPaymentOperation(wallet, token, wizard) {
             // Starting a new rail explicitly supersedes any older poll/test-credit
             // owner, including its loader and one-shot busy guard.
             axonosTestCreditBusy = false;
@@ -8932,6 +8944,8 @@ Copyright (C) 2019 The noVNC Authors
                 generation: ++axonosPaymentOperationGeneration,
                 wallet: String(wallet || '').trim(),
                 token: token || null,
+                topUpOnly: wizard?.topUpOnly === true,
+                messageEl: wizard?.messageEl,
                 resumeOnly: !!window.axonosPausedResume,
                 expectedSessionId: window.axonosPausedResume
                     ? window.axonosPausedResume.sessionId
@@ -8949,7 +8963,7 @@ Copyright (C) 2019 The noVNC Authors
             var ids = [
                 'axonos_pay_axgt_btn', 'axonos_pay_eth_btn', 'axonos_pay_usdc_btn', 'axonos_pay_card_btn',
                 'axonos_pay_axgt_min_btn', 'axonos_test_credit_btn',
-                'axonos_wizard_test_credit_btn', 'axonos_wizard_primary_btn',
+                'axonos_wizard_test_credit_btn', 'axonos_wizard_primary_btn', 'axonos_wizard_topup_toggle',
                 'axonos_verify_deposit_btn', 'axonos_dashboard_topup_btn'
             ];
             ids.forEach(function (id) {
@@ -8961,7 +8975,8 @@ Copyright (C) 2019 The noVNC Authors
             });
             [
                 'axonos_pay_axgt_amount', 'axonos_pay_eth_amount',
-                'axonos_pay_usdc_amount', 'axonos_pay_card_amount', 'axonos_tx_hash_input'
+                'axonos_pay_usdc_amount', 'axonos_pay_card_amount', 'axonos_tx_hash_input',
+                'axonos_wizard_pay_amount'
             ].forEach(function (id) {
                 var el = document.getElementById(id);
                 if (el) el.disabled = !!busy;
@@ -9054,6 +9069,18 @@ Copyright (C) 2019 The noVNC Authors
                 }
             }
             paintKnownBalance();
+
+            // A voluntary top-up must never spawn a new GPU session. Keep the
+            // existing exact-session resume path for a retained desktop.
+            if (operation && operation.topUpOnly && !resumeWasRequested) {
+                setPayDepositButtonsBusy(false);
+                hideConnectionLoader();
+                if (axonosWizardReview && axonosPaymentIdentityIsCurrent(axonosWizardReview.wallet)) {
+                    axonosGoToWizardStep(3);
+                }
+                UI.showStatus('Credits added. Your balance is ready to use.', 'normal');
+                return;
+            }
 
             function finishAfterCreditRefresh() {
                 if (!successIsCurrent()) return;
@@ -9252,7 +9279,7 @@ Copyright (C) 2019 The noVNC Authors
             );
             var wallet = operation.wallet;
             var endpoint = verifyEndpoint || AXONOS_VERIFY_DEPOSIT_ENDPOINT;
-            var msgEl = document.getElementById('axonos_verify_deposit_msg');
+            var msgEl = operation.messageEl || document.getElementById('axonos_verify_deposit_msg');
             var attempts = 0;
             var maxAttempts = 180;
             var authRetried = false;
@@ -9316,7 +9343,12 @@ Copyright (C) 2019 The noVNC Authors
                                 if (msgEl) msgEl.textContent = 'Wallet re-authentication was not completed. Sign in, then use Claim deposit with your tx hash — no funds are lost.';
                                 return;
                             }
-                            axonosPollVerifyDeposit(txHash, verifyEndpoint);
+                            if (operation.messageEl) {
+                                const renewed = axonosBeginPaymentOperation(wallet, window.verifiedWalletAuthToken, operation);
+                                axonosPollVerifyDeposit(txHash, verifyEndpoint, renewed);
+                            } else {
+                                axonosPollVerifyDeposit(txHash, verifyEndpoint);
+                            }
                         });
                         return;
                     }
@@ -9399,11 +9431,11 @@ Copyright (C) 2019 The noVNC Authors
             return false;
         }
 
-        function axonosPayAxgtFromWallet() {
+        function axonosPayAxgtFromWallet(wizard) {
             var eth = resolveEthereumProvider();
             var wallet = verifiedWalletAddress;
             var tok = window.verifiedWalletAuthToken;
-            var msgEl = document.getElementById('axonos_verify_deposit_msg');
+            var msgEl = wizard ? wizard.messageEl : document.getElementById('axonos_verify_deposit_msg');
             var inp = document.getElementById('axonos_tx_hash_input');
             var contract = axonosConfig.axgt_contract_address;
             var revenue = axonosConfig.axgt_revenue_wallet;
@@ -9435,7 +9467,7 @@ Copyright (C) 2019 The noVNC Authors
                 return;
             }
             var data = axonosErc20TransferData(revenue, rawAmt, dec);
-            var operation = axonosBeginPaymentOperation(wallet, tok);
+            var operation = axonosBeginPaymentOperation(wallet, tok, wizard);
             setPayDepositButtonsBusy(true);
             if (msgEl) msgEl.textContent = 'Confirm sending ' + rawAmt + ' AXGT in your wallet…';
             eth.request({
@@ -9456,7 +9488,7 @@ Copyright (C) 2019 The noVNC Authors
             });
         }
 
-        function axonosPayEthFromWallet() {
+        function axonosPayEthFromWallet(wizard) {
             if (!axonosConfig.eth_deposits_enabled) {
                 var disabledMsgEl = document.getElementById('axonos_verify_deposit_msg');
                 if (disabledMsgEl) disabledMsgEl.textContent = 'ETH top-ups are currently disabled.';
@@ -9465,7 +9497,7 @@ Copyright (C) 2019 The noVNC Authors
             var eth = resolveEthereumProvider();
             var wallet = verifiedWalletAddress;
             var tok = window.verifiedWalletAuthToken;
-            var msgEl = document.getElementById('axonos_verify_deposit_msg');
+            var msgEl = wizard ? wizard.messageEl : document.getElementById('axonos_verify_deposit_msg');
             var inp = document.getElementById('axonos_tx_hash_input');
             var revenue = axonosConfig.axgt_revenue_wallet;
             if (!axonosWalletProviderAllowsSensitiveAction(msgEl)) return;
@@ -9497,7 +9529,7 @@ Copyright (C) 2019 The noVNC Authors
             var h = amtW.toString(16);
             if (h.length % 2) h = '0' + h;
             var valueHex = '0x' + h;
-            var operation = axonosBeginPaymentOperation(wallet, tok);
+            var operation = axonosBeginPaymentOperation(wallet, tok, wizard);
             setPayDepositButtonsBusy(true);
             // Explicit gas avoids wallets/RPC using a huge default (e.g. 21M) that fails cap 16777216.
             if (msgEl) msgEl.textContent = 'Confirm sending ' + rawEth + ' ETH in your wallet…';
@@ -9559,7 +9591,7 @@ Copyright (C) 2019 The noVNC Authors
             });
         }
 
-        function axonosPayUsdcFromWallet() {
+        function axonosPayUsdcFromWallet(wizard) {
             if (axonosConfig.usdc_deposits_enabled === false) {
                 var disEl = document.getElementById('axonos_verify_deposit_msg');
                 if (disEl) disEl.textContent = 'USDC top-ups are currently disabled.';
@@ -9568,7 +9600,7 @@ Copyright (C) 2019 The noVNC Authors
             var eth = resolveEthereumProvider();
             var wallet = verifiedWalletAddress;
             var tok = window.verifiedWalletAuthToken;
-            var msgEl = document.getElementById('axonos_verify_deposit_msg');
+            var msgEl = wizard ? wizard.messageEl : document.getElementById('axonos_verify_deposit_msg');
             var inp = document.getElementById('axonos_tx_hash_input');
             var contract = axonosConfig.usdc_contract_address;
             var revenue = axonosConfig.axgt_revenue_wallet;
@@ -9605,7 +9637,7 @@ Copyright (C) 2019 The noVNC Authors
             }
             // USDC is 6 decimals on Base.
             var data = axonosErc20TransferData(revenue, rawUsdc, 6);
-            var operation = axonosBeginPaymentOperation(wallet, tok);
+            var operation = axonosBeginPaymentOperation(wallet, tok, wizard);
             setPayDepositButtonsBusy(true);
             if (msgEl) msgEl.textContent = 'Switching to Base and confirming ' + rawUsdc + ' USDC…';
             axonosEnsureUsdcChain(eth).then(function () {
@@ -10251,7 +10283,9 @@ Copyright (C) 2019 The noVNC Authors
                             var balance = document.getElementById('axonos_wizard_rail_balance');
                             if (balance) balance.textContent = Math.round(access.data.remaining_minutes) + ' cr';
                         }
-                        axonosUpdatePayCalculator();
+                        if (axonosWizardReview && axonosPaymentIdentityIsCurrent(axonosWizardReview.wallet)) {
+                            axonosGoToWizardStep(3);
+                        }
                         url.searchParams.delete('card_payment');
                         url.searchParams.delete('payment_id');
                         window.history.replaceState(null, '', url.toString());
@@ -12454,6 +12488,7 @@ Copyright (C) 2019 The noVNC Authors
         let axonosCurrentWizardStep = 1;
         let axonosSelectedGpuProfile = 'small'; // small, medium, large, max
         let axonosSelectedPaymentToken = 'usdc'; // usdc, eth, axgt, card
+        let axonosWizardReview = null;
         let axonosTelemetryInterval = null;
         let axonosGpuTelemetryInterval = null;
         let axonosTelemetryGeneration = 0;
@@ -12497,6 +12532,7 @@ Copyright (C) 2019 The noVNC Authors
             if (wizardContainer) {
                 wizardContainer.style.display = (screen === 'wizard') ? 'block' : 'none';
             }
+            if (screen !== 'wizard') axonosWizardReview = null;
         }
         window.axonosUpdateActiveScreen = axonosUpdateActiveScreen;
 
@@ -12785,7 +12821,8 @@ Copyright (C) 2019 The noVNC Authors
                         creditsEl.textContent = '—';
                     }
                     if (credits != null) {
-                        creditsEl.textContent = String(Math.round(credits));
+                        // Keep the same precision as wallet-status at profile thresholds.
+                        creditsEl.textContent = String(Math.round(credits * 100) / 100);
                     }
                 }
             } else {
@@ -13820,17 +13857,8 @@ Copyright (C) 2019 The noVNC Authors
         }
 
         function axonosStartWizard() {
-            var accountMode = !!window.axonosAccountAddress;
-            if (accountMode) {
-                axonosSelectedPaymentToken = 'balance';
-            } else if (axonosSelectedPaymentToken === 'balance') {
-                axonosSelectedPaymentToken = 'usdc';
-            }
-            document.querySelectorAll('.axonos-wizard-token-tab').forEach(function (tab) {
-                var rail = tab.getAttribute('data-token');
-                if (rail !== 'card') tab.style.display = (rail === 'balance') === accountMode ? '' : 'none';
-                tab.classList.toggle('active', rail === axonosSelectedPaymentToken);
-            });
+            axonosCardWizardFunded = false;
+            axonosSelectWizardToken(window.axonosAccountAddress ? 'balance' : 'usdc', true);
             axonosCurrentWizardStep = 1;
             // A guest may click an unrestricted landing-page catalog card after
             // redemption. Reapply invite restrictions before rendering the
@@ -13988,18 +14016,20 @@ Copyright (C) 2019 The noVNC Authors
                     });
                 }
 
+                document.getElementById('axonos_wizard_topup_toggle').addEventListener('click', () => {
+                    const review = axonosWizardReview;
+                    if (!review || review.busy || !review.data || !axonosPaymentIdentityIsCurrent(review.wallet)) return;
+                    review.topUpOnly = !review.topUpOnly;
+                    axonosCardWizardFunded = false;
+                    axonosRenderWizardCredits(review);
+                });
+
                 // Wire Step 3 payment tabs
                 const tokenTabs = document.querySelectorAll('.axonos-wizard-token-tab');
                 tokenTabs.forEach(tab => {
                     tab.addEventListener('click', () => {
-                        tokenTabs.forEach(t => t.classList.remove('active'));
-                        tab.classList.add('active');
-                        axonosSelectedPaymentToken = tab.getAttribute('data-token') || 'usdc';
+                        axonosSelectWizardToken(tab.getAttribute('data-token'));
                         axonosCardWizardFunded = false;
-                        if (axonosSelectedPaymentToken === 'card') {
-                            var cardAmount = document.getElementById('axonos_wizard_pay_amount');
-                            if (cardAmount) cardAmount.value = '50.00';
-                        }
 
                         // Update pay calculator UI
                         axonosUpdatePayCalculator();
@@ -14078,8 +14108,12 @@ Copyright (C) 2019 The noVNC Authors
         window.axonosStartWizard = axonosStartWizard;
 
         // Wizard steps switching handler
-        function axonosGoToWizardStep(stepNum) {
+        function axonosGoToWizardStep(stepNum, topUpOnly = false) {
             axonosCurrentWizardStep = stepNum;
+            axonosWizardReview = null;
+            const primary = document.getElementById('axonos_wizard_primary_btn');
+            primary.disabled = false;
+            primary.style.opacity = '';
             console.log('[AxonOS] Going to wizard step:', stepNum);
 
             // Stepper dots progress update
@@ -14135,7 +14169,7 @@ Copyright (C) 2019 The noVNC Authors
                 else if (stepNum === 2) {
                     primaryBtnText.textContent = (
                         typeof axonosGuestActive === 'function' && axonosGuestActive()
-                    ) ? 'Launch Demo Desktop' : 'Configure Credits';
+                    ) ? 'Launch Demo Desktop' : 'Review credits';
                 }
                 else if (stepNum === 3) {
                     const isSsh = document.getElementById('axonos_ssh_toggle') && document.getElementById('axonos_ssh_toggle').checked;
@@ -14153,7 +14187,7 @@ Copyright (C) 2019 The noVNC Authors
                 const unconnectedPanel = document.getElementById('axonos_wizard_wallet_unconnected');
                 const connectedPanel = document.getElementById('axonos_wizard_wallet_connected');
                 const railBalanceRow = document.getElementById('axonos_wizard_rail_balance_row');
-                const railBalanceVal = document.getElementById('axonos_wizard_rail_balance');
+                document.getElementById('axonos_wizard_guest_panel').style.display = 'none';
 
                 if (wallet && typeof axonosGuestActive === 'function' && axonosGuestActive()) {
                     // A demo has nothing to pay and no storage floor to reconcile:
@@ -14187,15 +14221,15 @@ Copyright (C) 2019 The noVNC Authors
                     if (connectedPanel) connectedPanel.style.display = 'block';
                     if (railBalanceRow) railBalanceRow.style.display = 'flex';
 
+                    // Each visit owns its response, even when revisiting the
+                    // same wallet after changing hardware or retrying.
+                    const review = { wallet, topUpOnly, action: 'checking', data: null };
+                    axonosWizardReview = review;
+                    axonosRenderWizardCredits(review);
                     axonosFetchWalletAccessStatus(wallet).then(res => {
-                        if (!res || res.stale || res.unavailable || res.ok === false ||
-                            !axonosPaymentIdentityIsCurrent(wallet)) {
-                            // Degraded status must not apply as data, but the
-                            // rail should say "unknown", not show a stale value.
-                            if (res && !res.stale && (res.unavailable || res.ok === false) &&
-                                railBalanceVal) {
-                                railBalanceVal.textContent = '—';
-                            }
+                        if (review !== axonosWizardReview || !axonosPaymentIdentityIsCurrent(wallet)) return;
+                        if (!res || res.stale || res.unavailable || res.ok === false || !axonosWizardBalanceKnown(res)) {
+                            axonosWizardCreditError(review, res);
                             return;
                         }
                         const data = (res && res.data) || {};
@@ -14210,12 +14244,12 @@ Copyright (C) 2019 The noVNC Authors
                             axonosShowStorageGrowthOnlyWarning();
                             return;
                         }
-                        const balStr = (data.remaining_minutes != null) ? Math.round(data.remaining_minutes) + ' cr' : '—';
-                        if (railBalanceVal) railBalanceVal.textContent = balStr;
+                        review.data = data;
+                        axonosRenderWizardCredits(review);
                     });
-
-                    axonosUpdatePayCalculator();
                 } else {
+                    primary.disabled = true;
+                    if (primaryBtnText) primaryBtnText.textContent = 'Connect wallet to continue';
                     if (unconnectedPanel) unconnectedPanel.style.display = 'block';
                     if (connectedPanel) connectedPanel.style.display = 'none';
                     if (railBalanceRow) railBalanceRow.style.display = 'none';
@@ -14249,8 +14283,7 @@ Copyright (C) 2019 The noVNC Authors
             if (railTitleEl) railTitleEl.textContent = envTitle;
 
             // Selected Hardware
-            const gpuCount = axonosGpuCountForProfile(axonosSelectedGpuProfile);
-            const rate = gpuCount; // burn rate in cr/min
+            const { rate, running } = axonosWizardRates(axonosWizardReview?.data);
 
             const railGpuEl = document.getElementById('axonos_wizard_rail_gpu_name');
             const railGpuDesc = document.getElementById('axonos_wizard_rail_gpu_desc');
@@ -14272,11 +14305,10 @@ Copyright (C) 2019 The noVNC Authors
             const burnLabel = document.getElementById('axonos_wizard_rail_burn_label');
             const burnTotal = document.getElementById('axonos_wizard_rail_burn_total');
             const cap = window.axonosGpuCapacity;
-            const runningGpus = (cap && typeof cap.ownedGpus === 'number' && !window.axonosPausedResume)
-                ? cap.ownedGpus : 0;
+            const runningGpus = running;
             if (burnRow) {
                 if (runningGpus > 0) {
-                    const runningSessions = cap && cap.ownedSessions ? cap.ownedSessions : 1;
+                    const runningSessions = axonosWizardReview?.data?.active_session_count || cap?.ownedSessions || 1;
                     if (burnLabel) {
                         burnLabel.textContent = 'Total with ' + runningSessions + ' running session' +
                             (runningSessions === 1 ? '' : 's') + ' (' + runningGpus + ' cr/min)';
@@ -14306,14 +14338,122 @@ Copyright (C) 2019 The noVNC Authors
         }
         window.axonosUpdateWizardSummaryRail = axonosUpdateWizardSummaryRail;
 
+        function axonosWizardRates(data) {
+            const weighted = data?.gpu_billing_enabled ?? axonosGpuWeightedBillingEnabled();
+            const rate = weighted ? axonosGpuCountForProfile(axonosSelectedGpuProfile) : 1;
+            const capacity = window.axonosGpuCapacity;
+            const running = window.axonosPausedResume ? 0 :
+                Number(data?.compute_billing_rate ?? (weighted ? capacity?.ownedGpus : capacity?.ownedSessions) ?? 0);
+            return { weighted, rate, running };
+        }
+
+        function axonosWizardBalanceKnown(res) {
+            // Both gates include an error string on a legitimate empty
+            // balance. Ledger failures also return HTTP 200 with a zero.
+            const data = res.data;
+            return res.ok === true && Number.isFinite(data?.remaining_minutes) &&
+                data.reason !== 'Ledger unavailable.' && (!data.error || data.locked === true);
+        }
+
+        function axonosWizardHasCredits(data) {
+            const { weighted, rate } = axonosWizardRates(data);
+            return weighted ? data.remaining_minutes >= rate : data.remaining_minutes > 0;
+        }
+
+        function axonosSelectWizardToken(token, reset = false) {
+            const enabled = axonosPayRailAvailability();
+            const rails = window.axonosAccountAddress ? ['balance', 'card'] : ['usdc', 'eth', 'axgt', 'card'];
+            const available = rails.filter(rail => rail === 'balance' || enabled[rail]);
+            if (!available.includes(token)) token = available[0] || 'balance';
+            if (reset || token !== axonosSelectedPaymentToken) {
+                const defaults = { usdc: '5', card: '50.00', eth: '', axgt: '', balance: '' };
+                document.getElementById('axonos_wizard_pay_amount').value = defaults[token];
+            }
+            axonosSelectedPaymentToken = token;
+            document.querySelectorAll('.axonos-wizard-token-tab').forEach(tab => {
+                const rail = tab.getAttribute('data-token');
+                tab.style.display = available.includes(rail) ? '' : 'none';
+                tab.classList.toggle('active', rail === token);
+            });
+            return available.length > 0;
+        }
+
+        function axonosWizardCreditError(review, res) {
+            review.data = null;
+            review.action = 'retry';
+            review.error = res?.status === 401 || res?.status === 403
+                ? 'Sign in again to check your credits. No payment was requested.'
+                : 'Retry the balance check. You don’t need to enter a payment amount.';
+            axonosRenderWizardCredits(review);
+        }
+
+        function axonosRenderWizardCredits(review) {
+            const data = review.data;
+            const available = document.getElementById('axonos_wizard_available');
+            const note = document.getElementById('axonos_wizard_credit_note');
+            const toggle = document.getElementById('axonos_wizard_topup_toggle');
+            const form = document.getElementById('axonos_wizard_payment');
+            const primary = document.getElementById('axonos_wizard_primary_btn');
+            const label = primary.querySelector('span');
+            const rail = document.getElementById('axonos_wizard_rail_balance');
+            const test = document.getElementById('axonos_wizard_test_credit_panel');
+            test.hidden = !data || !window.axonosTestCreditEligible;
+            form.hidden = toggle.hidden = true;
+            primary.disabled = review.action === 'checking' && !data;
+            primary.style.opacity = primary.disabled ? '0.55' : '';
+            if (!data) {
+                available.textContent = primary.disabled ? 'Checking balance…' : 'Balance unavailable';
+                rail.textContent = primary.disabled ? 'Checking…' : 'Unavailable';
+                note.textContent = review.error || 'Checking whether your balance covers this session.';
+                label.textContent = primary.disabled ? 'Checking credits…' : 'Retry balance check';
+                return;
+            }
+
+            const credits = data.remaining_minutes;
+            const funded = axonosWizardHasCredits(data);
+            const { weighted, rate, running } = axonosWizardRates(data);
+            const canBuy = axonosSelectWizardToken(axonosSelectedPaymentToken);
+            const ssh = document.getElementById('axonos_ssh_toggle').checked;
+            axonosSyncTopbar(review.wallet, credits);
+            axonosUpdateWizardSummaryRail();
+            available.textContent = credits + (credits === 1 ? ' credit' : ' credits');
+            rail.textContent = credits + ' cr';
+            toggle.hidden = !funded || !canBuy;
+            toggle.textContent = review.topUpOnly ? 'Use existing credits' : 'Top up credits';
+            toggle.setAttribute('aria-expanded', String(review.topUpOnly));
+            if (funded && !review.topUpOnly) {
+                review.action = 'launch';
+                const minutes = Math.floor(credits / (rate + running));
+                const estimate = minutes ? 'About ' + minutes + ' min' : 'Less than a minute';
+                note.textContent = 'No payment needed. ' + estimate + ' of compute' +
+                    (running ? ' across all sessions' : '') +
+                    (data.storage_billing_exempt || !axonosConfig.persistent_storage_enabled ? '.' : ' before storage charges.');
+                label.textContent = ssh ? 'Launch Direct SSH Session' : 'Launch GPU Desktop';
+                return;
+            }
+            if (!canBuy) {
+                review.action = 'retry';
+                note.textContent = 'You need more credits. Payment methods are currently unavailable.';
+                label.textContent = 'Check balance again';
+                return;
+            }
+            review.action = review.topUpOnly ? 'topup' : 'pay';
+            form.hidden = false;
+            note.textContent = review.topUpOnly
+                ? 'Add credits to your balance. This won’t start a new session.'
+                : weighted ? 'This hardware needs at least ' + rate + (rate === 1 ? ' credit' : ' credits') + ' to launch.'
+                    : 'Add credits to launch this session.';
+            axonosUpdatePayCalculator();
+        }
+
         // Update payment calculators dynamically
         function axonosUpdatePayCalculator() {
+            const review = axonosWizardReview;
+            if (!review || !['pay', 'topup'].includes(review.action)) return;
             const tickerEl = document.getElementById('axonos_wizard_pay_ticker');
             const amountInput = document.getElementById('axonos_wizard_pay_amount');
             const quickGrid = document.getElementById('axonos_wizard_quick_amounts');
 
-            const creditsVal = document.getElementById('axonos_wizard_pay_credits');
-            const runtimeVal = document.getElementById('axonos_wizard_pay_runtime');
             const bonusRow = document.getElementById('axonos_wizard_pay_bonus_row');
             const tierVal = document.getElementById('axonos_wizard_pay_tier');
             const gpuLabel = document.getElementById('axonos_wizard_pay_gpu_label');
@@ -14331,20 +14471,12 @@ Copyright (C) 2019 The noVNC Authors
             var cardSelected = token === 'card';
             var payLabel = document.getElementById('axonos_wizard_pay_label');
             if (payLabel) payLabel.textContent = cardSelected ? 'Pay with card · amount (USD)' : 'Amount to deposit';
-            ['axonos_wizard_pay_tier_row', 'axonos_wizard_crypto_banner'].forEach(function (id) {
-                var el = document.getElementById(id);
-                if (el) el.style.display = cardSelected ? 'none' : '';
-            });
+            document.getElementById('axonos_wizard_pay_tier_row').style.display = cardSelected ? 'none' : '';
             var cardBanner = document.getElementById('axonos_wizard_card_banner');
-            if (cardBanner) cardBanner.style.display = cardSelected ? '' : 'none';
-            if (axonosCurrentWizardStep === 3) {
-                var primaryText = document.querySelector('#axonos_wizard_primary_btn span');
-                var isSsh = document.getElementById('axonos_ssh_toggle');
-                if (primaryText) primaryText.textContent = cardSelected && !axonosCardWizardFunded
-                    ? 'Continue to secure checkout'
-                    : (isSsh && isSsh.checked ? 'Launch Direct SSH Session' : 'Launch GPU Desktop');
-            }
-
+            const primaryText = document.querySelector('#axonos_wizard_primary_btn span');
+            primaryText.textContent = token === 'balance' ? 'Check balance again' :
+                cardSelected ? 'Continue to secure checkout' :
+                (review.topUpOnly ? 'Top up with ' : 'Pay & launch with ') + token.toUpperCase();
             if (token === 'balance') return;
             // Setup quick amounts buttons
             if (quickGrid) {
@@ -14378,8 +14510,16 @@ Copyright (C) 2019 The noVNC Authors
                 });
             }
 
-            const amount = parseFloat(amountInput.value) || 0;
-            if (descEl) descEl.textContent = `~${amount} ${token.toUpperCase()}`;
+            const raw = amountInput.value.trim();
+            const error = axonosWizardAmountError(token, raw);
+            const amount = error ? 0 : Number(raw);
+            const message = document.getElementById('axonos_wizard_pay_message');
+            message.textContent = error;
+            message.hidden = !error;
+            document.getElementById('axonos_wizard_crypto_banner').style.display = cardSelected || error ? 'none' : '';
+            if (cardBanner) cardBanner.style.display = cardSelected && !error ? '' : 'none';
+            amountInput.setAttribute('aria-invalid', String(!!error));
+            if (descEl) descEl.textContent = error ? '' : raw + ' ' + token.toUpperCase();
 
             // Credit conversion — the SERVER's rates, never invented ones. USDC is
             // fixed-rate; ETH/AXGT are fixed only when dynamic pricing is off. Under
@@ -14421,6 +14561,20 @@ Copyright (C) 2019 The noVNC Authors
         }
         window.axonosUpdatePayCalculator = axonosUpdatePayCalculator;
 
+        function axonosWizardAmountError(token, raw) {
+            if (token === 'card') {
+                return axonosCardAmountUsd(raw) === null
+                    ? 'Enter $' + axonosConfig.card_min_amount_usd + ' to $' + axonosConfig.card_max_amount_usd +
+                        ' with up to two decimal places.' : '';
+            }
+            const decimals = token === 'usdc' ? 6 : token === 'axgt' ? Number(axonosConfig.axgt_token_decimals || 18) : 18;
+            if (!/^(?:\d+|\d*\.\d+)$/.test(raw) || !(Number(raw) > 0) || !Number.isFinite(Number(raw)) ||
+                (raw.split('.')[1] || '').length > decimals) {
+                return 'Enter a positive ' + token.toUpperCase() + ' amount with up to ' + decimals + ' decimal places.';
+            }
+            return '';
+        }
+
         /** Render credits + estimated runtime in the wizard rail (null → '—'). */
         function axonosWizardApplyCalculatorCredits(receivedCredits) {
             const creditsVal = document.getElementById('axonos_wizard_pay_credits');
@@ -14433,7 +14587,7 @@ Copyright (C) 2019 The noVNC Authors
                 if (receivedCredits == null) {
                     runtimeVal.textContent = '—';
                 } else {
-                    const burnRate = axonosGpuCountForProfile(axonosSelectedGpuProfile);
+                    const { rate: burnRate } = axonosWizardRates(axonosWizardReview?.data);
                     const runMins = receivedCredits / Math.max(1, burnRate);
                     const hours = Math.floor(runMins / 60);
                     const mins = Math.floor(runMins % 60);
@@ -14452,8 +14606,15 @@ Copyright (C) 2019 The noVNC Authors
             // Invalidate an already-running request as soon as the amount or
             // rail changes, rather than waiting for this debounce to fire.
             var seq = ++axonosWizardQuoteSeq;
+            var review = axonosWizardReview;
+            function quoteIsCurrent() {
+                return review === axonosWizardReview && axonosPaymentIdentityIsCurrent(wallet) &&
+                    seq === axonosWizardQuoteSeq && axonosSelectedPaymentToken === token &&
+                    Number(document.getElementById('axonos_wizard_pay_amount').value) === amount;
+            }
             axonosWizardQuoteTimer = setTimeout(function () {
                 axonosWizardQuoteTimer = null;
+                if (!quoteIsCurrent()) return;
                 var url = new URL('/api/discount/quote', window.location.origin);
                 url.searchParams.set('wallet_address', wallet);
                 url.searchParams.set('currency', token);
@@ -14461,10 +14622,7 @@ Copyright (C) 2019 The noVNC Authors
                 fetch(url.toString(), { credentials: 'include', headers: { 'X-Wallet-Address': wallet } })
                     .then(function (r) { return r.json(); })
                     .then(function (d) {
-                        if (seq !== axonosWizardQuoteSeq || !d || !d.ok || d.estimated_minutes == null) return;
-                        // Drop stale responses: only apply if the input still matches.
-                        var cur = document.getElementById('axonos_wizard_pay_amount');
-                        if (!cur || (parseFloat(cur.value) || 0) !== amount || axonosSelectedPaymentToken !== token) return;
+                        if (!quoteIsCurrent() || !d || !d.ok || d.estimated_minutes == null) return;
                         axonosWizardApplyCalculatorCredits(Number(d.estimated_minutes));
                         var tierVal = document.getElementById('axonos_wizard_pay_tier');
                         if (tierVal) {
@@ -14480,7 +14638,7 @@ Copyright (C) 2019 The noVNC Authors
                         }
                     })
                     .catch(function () {
-                        if (seq !== axonosWizardQuoteSeq || axonosSelectedPaymentToken !== token) return;
+                        if (!quoteIsCurrent()) return;
                         var tierVal = document.getElementById('axonos_wizard_pay_tier');
                         if (tierVal && token !== 'axgt') tierVal.textContent = 'Unavailable (quote failed)';
                     });
@@ -14518,31 +14676,43 @@ Copyright (C) 2019 The noVNC Authors
             if (typeof axonosGuestActive === 'function' && axonosGuestActive()) {
                 return axonosTriggerGuestLaunchFromWizard(wallet);
             }
-            if (axonosSelectedPaymentToken === 'card' && !axonosCardWizardFunded) {
-                var cardAmountInput = document.getElementById('axonos_wizard_pay_amount');
-                return axonosStartCardCheckout(cardAmountInput ? cardAmountInput.value : '', true);
-            }
+            const review = axonosWizardReview;
+            if (!review || review.busy || review.action === 'checking' ||
+                !axonosPaymentIdentityIsCurrent(review.wallet)) return;
             const storageGeneration = axonosWizardStorageGeneration;
-
-            console.log('[AxonOS] Triggering launch/deposit from Step 3 payment');
-
+            const action = review.action;
             const token = axonosSelectedPaymentToken;
+            const paying = action === 'pay' || action === 'topup';
+            if (action === 'retry' || (paying && token === 'balance')) {
+                return axonosGoToWizardStep(3, review.topUpOnly);
+            }
             const amountInput = document.getElementById('axonos_wizard_pay_amount');
-            const amount = amountInput ? amountInput.value.trim() : '0';
-
+            const amount = paying ? amountInput.value.trim() : '';
+            if (paying && axonosWizardAmountError(token, amount)) {
+                axonosUpdatePayCalculator();
+                amountInput.focus();
+                return;
+            }
+            if (paying && token === 'card' && (axonosCardWizardFunded || axonosCardReturnRunning)) {
+                UI.showStatus('Check your card payment status before starting another checkout.', 'warn');
+                return;
+            }
+            review.busy = true;
             // Give immediate feedback before the wallet-access preflight.  This
             // request can take several seconds on a cold/backend-busy path; if we
             // wait until claimSession() the wizard otherwise appears unresponsive.
             showConnectionLoader('preparing');
 
-            // Check if they already have enough credits to proceed directly without depositing
-            axonosFetchWalletAccessStatus(wallet).then(function (res) {
-                if (!res || res.stale || !axonosPaymentIdentityIsCurrent(wallet)) return;
-                if (res.unavailable || res.ok === false) {
+            return axonosFetchWalletAccessStatus(wallet).then(function (res) {
+                if (review !== axonosWizardReview) return;
+                if (!axonosPaymentIdentityIsCurrent(wallet)) {
                     hideConnectionLoader();
-                    if (typeof UI !== 'undefined' && typeof UI.showStatus === 'function') {
-                        UI.showStatus('Unable to check wallet credits. Please try launching again.', 'error');
-                    }
+                    return;
+                }
+                if (!res || res.stale || res.unavailable || res.ok === false || !axonosWizardBalanceKnown(res)) {
+                    hideConnectionLoader();
+                    axonosWizardCreditError(review, res);
+                    UI.showStatus('Unable to check wallet credits. No payment was requested.', 'warn');
                     return;
                 }
                 const data = (res && res.data) || {};
@@ -14561,17 +14731,26 @@ Copyright (C) 2019 The noVNC Authors
                     axonosShowStorageGrowthOnlyWarning();
                     return;
                 }
-                const remaining = data.remaining_minutes || 0;
-                const required = axonosGpuCountForProfile(axonosSelectedGpuProfile);
-
-                if (remaining >= required) {
+                // A change in funding must never turn a launch click into a
+                // purchase, or a purchase into an unexpected session.
+                const funded = axonosWizardHasCredits(data);
+                if ((action === 'launch' && !funded) || (action === 'pay' && funded) ||
+                    (paying && (token !== axonosSelectedPaymentToken || amount !== amountInput.value.trim() ||
+                        !axonosPayRailAvailability()[token]))) {
+                    hideConnectionLoader();
+                    review.data = data;
+                    axonosRenderWizardCredits(review);
+                    UI.showStatus('Your balance or payment details changed. Review them before continuing.', 'warn');
+                    return;
+                }
+                if (action === 'launch') {
                     console.log('[AxonOS] Sufficient credits already available, bypassing deposit');
                     // Claim directly. A credit-grace top-up resumes that paused
                     // session; otherwise the wizard launches an ADDITIONAL
                     // session alongside whatever the wallet already runs.
                     window.axonosNewSessionLaunchPending = !window.axonosPausedResume;
                     axonosSetConnectionLoaderPhase('preparing');
-                    claimSession(window.axonosPausedResume ? {} : { newSession: true }).then(function (claim) {
+                    return claimSession(window.axonosPausedResume ? {} : { newSession: true }).then(function (claim) {
                         if (!axonosPaymentIdentityIsCurrent(wallet)) {
                             if (claim && (claim.granted === true || claim.granted === 'true')) {
                                 axonosReconcileUncertainSessionClaim({
@@ -14607,55 +14786,28 @@ Copyright (C) 2019 The noVNC Authors
                             }
                         });
                     });
-                } else {
-                    if (!axonosPaymentIdentityIsCurrent(wallet)) return;
-                    if (token === 'balance') {
-                        hideConnectionLoader();
-                        UI.showStatus('Add credits from Manage purchases before launching.', 'warn');
-                        return;
-                    }
-                    // This is a payment flow, not a compute launch yet.  Restore
-                    // the wizard before opening the wallet/payment interaction;
-                    // its own payment phase will reactivate the overlay once sent.
-                    hideConnectionLoader();
-                    // Trigger MetaMask payment modal or dynamic deposit flow
-                    // Sync inputs on original recharge modal elements so the core payment methods receive the values correctly
-                    if (token === 'usdc') {
-                        const originalInput = document.getElementById('axonos_pay_usdc_amount');
-                        if (originalInput) {
-                            originalInput.value = amount;
-                            originalInput.dispatchEvent(new Event('input', { bubbles: true }));
-                        }
-                        const usdcBtn = document.getElementById('axonos_pay_usdc_btn');
-                        if (usdcBtn) usdcBtn.click();
-                    } else if (token === 'eth') {
-                        const originalInput = document.getElementById('axonos_pay_eth_amount');
-                        if (originalInput) {
-                            originalInput.value = amount;
-                            originalInput.dispatchEvent(new Event('input', { bubbles: true }));
-                        }
-                        const ethBtn = document.getElementById('axonos_pay_eth_btn');
-                        if (ethBtn) ethBtn.click();
-                    } else if (token === 'card') {
-                        axonosCardWizardFunded = false;
-                        axonosUpdatePayCalculator();
-                        axonosStartCardCheckout(amount, true);
-                    } else if (token === 'axgt') {
-                        const originalInput = document.getElementById('axonos_pay_axgt_amount');
-                        if (originalInput) {
-                            originalInput.value = amount;
-                            originalInput.dispatchEvent(new Event('input', { bubbles: true }));
-                        }
-                        const axgtBtn = document.getElementById('axonos_pay_axgt_btn');
-                        if (axgtBtn) axgtBtn.click();
-                    }
                 }
-            }).catch(function () {
-                if (!axonosPaymentIdentityIsCurrent(wallet)) return;
                 hideConnectionLoader();
-                if (typeof UI !== 'undefined' && typeof UI.showStatus === 'function') {
-                    UI.showStatus('Unable to check wallet credits. Please try launching again.', 'error');
+                if (token === 'card') return axonosStartCardCheckout(amount, true);
+                const pay = { usdc: axonosPayUsdcFromWallet, eth: axonosPayEthFromWallet, axgt: axonosPayAxgtFromWallet };
+                const originalInput = document.getElementById('axonos_pay_' + token + '_amount');
+                const button = document.getElementById('axonos_pay_' + token + '_btn');
+                if (!pay[token] || !originalInput || !button || button.disabled) {
+                    UI.showStatus('This payment method is unavailable. Choose another method.', 'warn');
+                    return;
                 }
+                originalInput.value = amount;
+                originalInput.dispatchEvent(new Event('input', { bubbles: true }));
+                const messageEl = document.getElementById('axonos_wizard_pay_message');
+                messageEl.hidden = false;
+                document.getElementById('axonos_wizard_crypto_banner').style.display = 'none';
+                pay[token]({ topUpOnly: action === 'topup', messageEl });
+            }).catch(function () {
+                if (review !== axonosWizardReview || !axonosPaymentIdentityIsCurrent(wallet)) return;
+                hideConnectionLoader();
+                UI.showStatus('Could not finish this request. Check your wallet and workspace before retrying.', 'error');
+            }).finally(function () {
+                review.busy = false;
             });
         }
 
@@ -14743,7 +14895,7 @@ Copyright (C) 2019 The noVNC Authors
                     return;
                 }
                 axonosStartWizard();
-                setTimeout(() => axonosGoToWizardStep(3), 50);
+                axonosGoToWizardStep(3, true);
             });
         }
 

@@ -1,0 +1,197 @@
+/* Only the fixture's wallet, provider, ledger and session calls are simulated. */
+'use strict';
+const byId = id => document.getElementById(id);
+const field = name => byId('axonos_wizard_' + name);
+const visible = el => !!el.getClientRects().length;
+const click = () => field('primary_btn').click();
+const label = () => field('primary_btn').querySelector('span').textContent;
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+const assert = (ok, reason) => { if (!ok) throw Error(reason); };
+const wallet = '0x' + '1'.repeat(40);
+window.verifiedWalletAddress = wallet;
+window.verifiedWalletAuthToken = 'fixture';
+const axonosConfig = {
+    usdc_contract_address: wallet, axgt_contract_address: wallet, axgt_revenue_wallet: wallet,
+    eth_deposits_enabled: true, usdc_deposits_enabled: true, axgt_direct_deposits_enabled: true,
+    card_payments_enabled: true, card_min_amount_usd: 1, card_max_amount_usd: 100,
+    card_credits_per_usd: 60, gpu_weighted_billing_enabled: true, persistent_storage_enabled: true
+};
+const noop = () => {};
+const UI = { renderAxonosTemplates: noop, showStatus: noop, axonosSshKeyLooksValid: () => true };
+const axonosApplyWizardGpuPinState = noop, axonosProfileLabel = x => x;
+const axonosApplyWizardStorageSiblingLock = noop, sessionStatusForWallet = async () => {};
+const axonosSetConnectionLoaderPhase = noop, tryConnectAfterClaim = noop;
+const axonosGuestActive = () => false, axonosDiscountMinEthStr = () => '0.0005';
+const axonosLastUsdcDiscountQuote = null, AXONOS_VERIFY_USDC_ENDPOINT = '', AXONOS_VERIFY_DEPOSIT_ENDPOINT = '';
+let axonosCardWizardFunded = false, axonosCardReturnRunning = false, axonosTestCreditBusy = false;
+let loading = false, response, payments = [], claims = [], quotes = [], payment;
+const showConnectionLoader = () => { loading = true; };
+const hideConnectionLoader = () => { loading = false; };
+const axonosUpdateActiveScreen = () => { field('container').style.display = 'block'; };
+const axonosFetchWalletAccessStatus = async () => response;
+const claimSession = async options => { claims.push(options); return { granted: true }; };
+const axonosStartCardCheckout = amount => payments.push(amount);
+const resolveEthereumProvider = () => ({
+    request: async tx => { payments.push(tx); return 'fixture-hash'; }
+});
+const axonosPollVerifyDeposit = (hash, endpoint, operation) => { payment = operation; };
+axonosEnsureUsdcChain = async () => {};
+axonosWizardScheduleQuote = (token, amount) => quotes.push([token, amount]);
+function balance(credits, extra = {}) {
+    return { ok: true, data: { remaining_minutes: credits, minimum_storage_gb: 10,
+        verified: credits > 0, locked: credits <= 0, gpu_billing_enabled: true,
+        error: credits > 0 ? undefined : 'No prepaid credit.', ...extra } };
+}
+function amount(value) {
+    field('pay_amount').value = value;
+    field('pay_amount').dispatchEvent(new Event('input'));
+}
+const token = name => document.querySelector('[data-token="' + name + '"]').click();
+
+async function checkWizard() {
+    response = balance(10);
+    axonosStartWizard();
+    click();
+    click();
+    assert(field('primary_btn').disabled && !visible(field('payment')), 'loading exposed a purchase');
+    await tick();
+    assert(label() === 'Launch GPU Desktop' && field('available').textContent === '10 credits', 'grant');
+    assert(!visible(field('pay_amount')) && !quotes.length && visible(field('topup_toggle')), 'funded view');
+    amount('');
+    click();
+    click();
+    await tick();
+    assert(claims.length === 1 && claims[0].newSession && !payments.length, 'empty input or double click');
+    byId('axonos_ssh_toggle').checked = true;
+    response = balance(6.25, { compute_billing_rate: 2, active_session_count: 1 });
+    axonosGoToWizardStep(3);
+    await tick();
+    assert(label().includes('SSH') && field('credit_note').textContent.includes('2 min'), 'combined rate');
+    response = { ok: false, unavailable: true };
+    click();
+    await tick();
+    assert(!loading && label() === 'Retry balance check' && !visible(field('payment')), 'failed launch');
+    response = { ok: false, status: 401 };
+    click();
+    await tick();
+    assert(field('credit_note').textContent.includes('Sign in'), 'expired authentication');
+    response = balance(0, { reason: 'Ledger unavailable.', locked: undefined });
+    click();
+    await tick();
+    assert(!visible(field('payment')) && !payments.length, 'ledger failure looked like zero');
+    response = balance(10);
+    click();
+    await tick();
+    assert(claims.length === 1 && label().includes('SSH'), 'retry auto-launched');
+    response = balance(0);
+    click();
+    await tick();
+    assert(visible(field('pay_amount')) && !payments.length && label().includes('Pay'), 'balance fell');
+    for (const invalid of ['', '-1', '0', '1e2', '5abc', '1.0000001']) {
+        amount(invalid);
+        click();
+        await tick();
+        assert(!payments.length && !visible(field('crypto_banner')), 'accepted invalid ' + invalid);
+    }
+    amount('5');
+    response = balance(7);
+    click();
+    await tick();
+    assert(!payments.length && claims.length === 1 && !visible(field('payment')), 'balance rose');
+    field('topup_toggle').click();
+    assert(visible(field('payment')) && label().includes('Top up'), 'voluntary purchase');
+    token('eth');
+    assert(field('pay_amount').value === '', 'USDC carried into ETH');
+    token('usdc');
+    click();
+    await tick();
+    assert(payments.length === 1 && payment.topUpOnly, 'optional USDC did not reach provider');
+    response = balance(307);
+    axonosDepositVerifiedSuccess(response.data, wallet, payment);
+    await tick();
+    assert(claims.length === 1 && !visible(field('payment')), 'top-up launched a new session');
+    click();
+    await tick();
+    assert(claims.length === 2 && !payments[1], 'mixed balance launch');
+    axonosSelectedGpuProfile = 'large';
+    response = balance(3.99);
+    axonosGoToWizardStep(3);
+    await tick();
+    assert(field('credit_note').textContent.includes('4 credits'), 'weighted minimum');
+    assert(byId('axonos_topbar_credits_val').textContent === '3.99', 'rounded up to launch threshold');
+    response = balance(4);
+    click();
+    await tick();
+    assert(!visible(field('payment')) && payments.length === 1, 'exact minimum');
+    response = balance(0.25, { gpu_billing_enabled: false, storage_billing_exempt: true });
+    axonosGoToWizardStep(3);
+    await tick();
+    assert(!visible(field('payment')) && !field('credit_note').textContent.includes('storage'), 'flat billing');
+    window.axonosPausedResume = { sessionId: 77 };
+    click();
+    await tick();
+    assert(claims.length === 3 && !claims[2].newSession, 'retained session');
+    window.axonosPausedResume = null;
+    window.axonosAccountAddress = wallet;
+    response = balance(0);
+    axonosStartWizard();
+    axonosGoToWizardStep(3);
+    await tick();
+    assert(visible(byId('axonos_account_buy')) && !visible(field('pay_amount')), 'account purchases');
+    window.axonosAccountAddress = null;
+    byId('axonos_dashboard_topup_btn').click();
+    await tick();
+    assert(label().includes('Top up'), 'dashboard intent');
+    token('card');
+    amount('5.999');
+    click();
+    await tick();
+    assert(payments.length === 1, 'invalid card payment');
+    amount('25');
+    click();
+    await tick();
+    assert(payments[1] === '25', 'valid card checkout');
+    response = balance(0);
+    axonosGoToWizardStep(3);
+    await tick();
+    token('usdc');
+    click();
+    await tick();
+    assert(payments.length === 3 && !payment.topUpOnly, 'normal payer');
+    setPayDepositButtonsBusy(false);
+    for (const [rail, value] of [['eth', '0.005'], ['axgt', '100']]) {
+        token(rail);
+        amount(value);
+        const before = payments.length;
+        click();
+        await tick();
+        assert(payments.length === before + 1 && !payment.topUpOnly, rail + ' payment');
+        setPayDepositButtonsBusy(false);
+    }
+    token('usdc');
+    click();
+    amount('20');
+    await tick();
+    assert(payments.length === 5 && !loading, 'amount changed during preflight');
+    let finish;
+    response = new Promise(resolve => { finish = resolve; });
+    axonosGoToWizardStep(3);
+    window.axonosTestCreditEligible = true;
+    response = balance(20);
+    axonosGoToWizardStep(3);
+    finish(balance(0));
+    await tick();
+    assert(visible(field('test_credit_panel')) && !visible(field('payment')), 'stale step or test credit');
+    response = balance(20, { minimum_storage_gb: 200 });
+    click();
+    await tick();
+    assert(axonosCurrentWizardStep === 2 && claims.length === 3, 'storage floor');
+    axonosGoToWizardStep(3);
+    await tick();
+    click();
+    window.verifiedWalletAddress = '0x' + '2'.repeat(40);
+    await tick();
+    assert(!loading && claims.length === 3 && payments.length === 5, 'wallet change');
+}
+checkWizard().then(() => { byId('result').textContent = 'passed'; })
+    .catch(error => { byId('result').textContent = error.stack || error.message; });
