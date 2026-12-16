@@ -1,9 +1,10 @@
 # Production deployment
 
 **Hosts with an active Vault relay and verified-wallet X policy** use
-[the site-specific whitelist runbook](WALLET_DEPLOYMENT.md). Start with
-`./scripts/update-whitelist.sh --check` for wallet changes. The generic
-gate rollout below omits the private site overlays and relay files.
+[the wallet access runbook](WALLET_DEPLOYMENT.md). Start with
+`./scripts/update-wallet-access.sh --check` for whitelist or GPU credit
+granter changes. The generic gate rollout below omits the private site
+overlays and relay files.
 
 Use `scripts/deploy-production.sh` for reviewed central-gate updates, including
 when `X_CAPI_MODE=off`. The Bash entrypoint invokes the bounded Python controller.

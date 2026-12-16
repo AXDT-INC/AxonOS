@@ -1,7 +1,8 @@
-"""Apply a wallet-only edit to an existing verified-wallet deployment."""
+"""Check or apply whitelist and GPU credit granter changes on a Vault host."""
 import argparse
 import contextlib
 import copy
+from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -18,9 +19,13 @@ from types import SimpleNamespace
 import deploy_production as deploy
 from deploy_production import checks, require, Refusal
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from axonos_gate.guest_mode import is_guest_identity
+
 GATE, WORKER, LAUNCHER = "axonos", "x-capi-worker", "axonos-launcher"
 SERVICES = (WORKER, LAUNCHER, GATE)
 LIST = "AXONOS_WHITELISTED_WALLETS"
+GRANTERS = "AXONOS_GPU_CREDIT_GRANTERS"
 BASE = "X_CAPI_TEST_WALLET_BASELINE"
 FILES = ("ca.pem", "proxy-ip")
 LOCK = 0x41584750  # session_manager._ALLOCATION_ADVISORY_LOCK_KEY
@@ -32,15 +37,44 @@ XDB = ("exec", "-i", "axonos_x_capi_postgres", "psql", "-XqAtw", "-v",
        "ON_ERROR_STOP=1", "-U", "x_capi_bootstrap", "-d", "axonos_x_capi")
 
 
-def wallets(env):
-    require(not (env.get("AXONOS_TEST_CREDIT_WALLETS") or "").strip(),
-            "The primary test wallet list overrides the whitelist")
-    raw = (env.get(LIST) or "").strip()
+@dataclass(frozen=True, repr=False)
+class AccessPlan:
+    old_wallets: frozenset
+    wallets: frozenset
+    old_granters: frozenset
+    granters: frozenset
+
+    @property
+    def services(self):
+        if self.wallets != self.old_wallets:
+            return SERVICES
+        if self.granters != self.old_granters:
+            return (GATE,)
+        return ()
+
+    def describe(self):
+        for name, old, new in (("Whitelist", self.old_wallets, self.wallets),
+                               ("GPU credit granters", self.old_granters, self.granters)):
+            print(f"{name} | current {len(old)}, proposed {len(new)}, "
+                  f"additions {len(new-old)}, removals {len(old-new)}.")
+        print("Services to recreate | " + (", ".join(self.services) or "none"), flush=True)
+
+
+def wallets(env, key=LIST):
+    if key == LIST:
+        require(not (env.get("AXONOS_TEST_CREDIT_WALLETS") or "").strip(),
+                "The primary test wallet list overrides the whitelist")
+    raw = (env.get(key) or "").strip()
+    if key == GRANTERS and not raw:
+        return frozenset()
     parts = [x.strip().lower() for x in raw.split(",")]
     require(len(raw) <= 4096 and len(parts) == len(set(parts))
             and all(re.fullmatch(r"0x[0-9a-f]{40}", w) for w in parts),
-            "Expected a nonempty comma-separated whitelist of distinct wallet addresses")
-    return set(parts)
+            f"Expected distinct comma-separated wallet addresses in {key}")
+    if key == GRANTERS:
+        require(all(w != "0x" + "0" * 40 and not is_guest_identity(w) for w in parts),
+                "A guest or zero address cannot grant GPU credits")
+    return frozenset(parts)
 
 
 def compare(current, proposed, allow_removals, defaults=None):
@@ -50,13 +84,21 @@ def compare(current, proposed, allow_removals, defaults=None):
         a, b = current[name], proposed[name]
         require(wallets(a) == old and wallets(b) == new, "Services disagree on wallet membership")
         expected = {**(defaults or {}).get(name, {}), **b}
+        if name != GATE:
+            require(not a.get(GRANTERS) and not expected.get(GRANTERS),
+                    "GPU credit granters must be configured only on the gate")
+        else:
+            require(not expected.get(GRANTERS) or b.get(GRANTERS),
+                    "Refusing to inherit granters from the image")
         require(all((a.get(k) or "") == (expected.get(k) or "")
-                    for k in a.keys() | expected.keys() if k != LIST),
-                "Non-wallet configuration changed for " + name)
+                    for k in a.keys() | expected.keys() if k not in (LIST, GRANTERS)),
+                "Unrelated configuration changed for " + name)
         if name != LAUNCHER:
             require(a.get(BASE) and a.get(BASE) == b.get(BASE), "Frozen X baseline missing or changed")
-    require(not old - new or allow_removals, "Removal requires --allow-removals")
-    return old, new
+    plan = AccessPlan(old, new, wallets(current[GATE], GRANTERS), wallets(proposed[GATE], GRANTERS))
+    require(allow_removals or not (old - new or plan.old_granters - plan.granters),
+            "Removing a whitelist entry or a credit granter requires --allow-removals")
+    return plan
 
 
 def release_dir(item):
@@ -74,14 +116,27 @@ def release_dir(item):
     return site
 
 
-def verify_relay(job, site, ident):
+def check_relay_files(site):
+    # docker cp creates root-owned files. The unprivileged gate must still
+    # be able to traverse the copied directory and read both public files.
     folder = site / "axonvault-gate"
-    require(not folder.is_symlink() and {p.name for p in folder.iterdir()} == set(FILES),
+    require(folder.is_dir() and not folder.is_symlink()
+            and {p.name for p in folder.iterdir()} == set(FILES),
             "Expected only public relay files")
+    require(folder.stat().st_mode & 0o001 and not folder.stat().st_mode & 0o022,
+            "The gate must be able to traverse the public Vault relay directory")
     for name in FILES:
         path = folder / name
         require(path.is_file() and not path.is_symlink() and path.stat().st_uid == os.getuid()
-                and not path.stat().st_mode & 0o022, "Unsafe relay file")
+                and path.stat().st_mode & 0o004 and not path.stat().st_mode & 0o022,
+                "Unsafe or unreadable public Vault relay file")
+    return folder
+
+
+def verify_relay(job, site, ident):
+    folder = check_relay_files(site)
+    for name in FILES:
+        path = folder / name
         digest = job.docker("exec", ident, "sha256sum", "/run/axonvault-gate/" + name,
                             capture=True).split()[0]
         require(hashlib.sha256(path.read_bytes()).hexdigest() == digest,
@@ -220,6 +275,8 @@ def stage(op, site, name, original, desired):
     actual = checks.environment(item)
     require(all((actual.get(k) or "") == (v or "") for k, v in desired.items()),
             "Staged configuration differs for " + name)
+    require(wallets(actual, GRANTERS) == wallets(desired, GRANTERS),
+            "Staged credit granters differ from the approved list")
     if name == GATE:
         op.docker("cp", str(site / "axonvault-gate"), item["Id"] + ":/run/", timeout=100,
                   label="Restore public Vault trust files")
@@ -231,36 +288,42 @@ def stage(op, site, name, original, desired):
         verify_relay(op, site, started["Id"])
 
 
-def activate(job, op, site, live, target, new, verify):
+def prepare_whitelist(job, site, live, target, new, verify, idle):
+    """Only a whitelist change requires a worker drain and storage review."""
+    limits = target["services"][LAUNCHER]["environment"]
+    threshold = float(limits["AXGT_PERSISTENT_STORAGE_MIN_BALANCE_LIMIT_MINUTES"])
+    require(math.isfinite(threshold) and threshold < 0, "Invalid storage threshold")
+    at_risk = query(job, DB, "SELECT lower(d.wallet_address) FROM axgt_storage_volumes v "
+                    "JOIN axgt_deposits d ON lower(d.wallet_address)=lower(v.wallet_address) "
+                    f"WHERE d.remaining_minutes <= {threshold}").splitlines()
+    require(set(at_risk) <= new, "Review homes at the deletion threshold before restarting maintenance")
+    try:
+        for name in (GATE, WORKER):
+            job.docker("stop", "--time", "60", live[name]["Id"], timeout=85, label="Drain " + name)
+        require(query(job, XDB, "SELECT lifecycle_state FROM x_capi_worker_state") == "clean",
+                "X worker did not drain cleanly")
+        check_policy(job, target)
+        backup(job, site)
+        verify()
+        idle()
+    except BaseException:
+        # Only the original containers are restorable before the policy write.
+        for name in (WORKER, GATE):
+            ident = live[name]["Id"]
+            if job.docker("inspect", "--format", "{{.State.Status}}", ident, capture=True) == "exited":
+                job.docker("start", ident, timeout=100)
+        raise
+    print("Applying the new wallet revision. Preserve X history on any failure.", flush=True)
+
+
+def activate(job, op, site, live, target, access, verify):
     with allocation_guard(job) as idle:
         job.recheck()
         verify()
         idle()
-        limits = target["services"][LAUNCHER]["environment"]
-        threshold = float(limits["AXGT_PERSISTENT_STORAGE_MIN_BALANCE_LIMIT_MINUTES"])
-        require(math.isfinite(threshold) and threshold < 0, "Invalid storage threshold")
-        at_risk = query(job, DB, "SELECT lower(d.wallet_address) FROM axgt_storage_volumes v "
-                        "JOIN axgt_deposits d ON lower(d.wallet_address)=lower(v.wallet_address) "
-                        f"WHERE d.remaining_minutes <= {threshold}").splitlines()
-        require(set(at_risk) <= new, "Review homes at the deletion threshold before restarting maintenance")
-        try:
-            for name in (GATE, WORKER):
-                job.docker("stop", "--time", "60", live[name]["Id"], timeout=85, label="Drain " + name)
-            require(query(job, XDB, "SELECT lifecycle_state FROM x_capi_worker_state") == "clean",
-                    "X worker did not drain cleanly")
-            check_policy(job, target)
-            backup(job, site)
-            verify()
-            idle()
-        except BaseException:
-            # Only the original containers are restorable before the policy write.
-            for name in (WORKER, GATE):
-                ident = live[name]["Id"]
-                if job.docker("inspect", "--format", "{{.State.Status}}", ident, capture=True) == "exited":
-                    job.docker("start", ident, timeout=100)
-            raise
-        print("Applying the new wallet revision. Preserve X history on any failure.", flush=True)
-        for name in SERVICES:
+        if WORKER in access.services:
+            prepare_whitelist(job, site, live, target, access.wallets, verify, idle)
+        for name in access.services:
             idle()
             verify()
             stage(op, site, name, live[name], target["services"][name]["environment"])
@@ -269,9 +332,13 @@ def activate(job, op, site, live, target, new, verify):
                                     deploy.checked_output(checks.configured_worker, target))
             if name == LAUNCHER:
                 deadline = time.monotonic() + 90
-                while protected(job) != new and time.monotonic() < deadline:
+                while protected(job) != access.wallets and time.monotonic() < deadline:
                     time.sleep(2)
-                require(protected(job) == new, "Storage exemptions did not synchronize")
+                require(protected(job) == access.wallets, "Storage exemptions did not synchronize")
+        for name in SERVICES:
+            if name not in access.services:
+                require(identity(op.require_healthy(name)[0]) == identity(live[name]),
+                        "Unexpected service change during gate update")
         check_policy(job, target, queued=False)
         for route in ("/.well-known/oauth-authorization-server", "/oauth/jwks", "/vnc.html",
                       "/privacy-preferences.html"):
@@ -300,20 +367,21 @@ def execute(args):
             values = job.docker("image", "inspect", live[name]["Image"], "--format",
                                 "{{json .Config.Env}}", capture=True)
             defaults[name] = dict(entry.split("=", 1) for entry in json.loads(values) or [])
-        old, new = compare(current, {n: target["services"][n]["environment"] for n in SERVICES},
-                           args.allow_removals, defaults)
-        require(protected(job) == old, "Storage exemptions differ from active wallets")
+        access = compare(current, {n: target["services"][n]["environment"] for n in SERVICES},
+                         args.allow_removals, defaults)
+        require(protected(job) == access.old_wallets, "Storage exemptions differ from active wallets")
         require(query(job, DB, IDLE) == "t", "Sessions or allocations are open")
         verify_relay(job, site, live[GATE]["Id"])
-        recorded = check_policy(job, target, queued=old != new)
-        require(recorded + len(new - old) <= 4096, "Wallet history may exceed the worker limit")
-        print(f"Wallet preflight passed. Current {len(old)}, proposed {len(new)}, "
-              f"additions {len(new-old)}, removals {len(old-new)}.", flush=True)
-        if old == new:
+        recorded = check_policy(job, target, queued=WORKER in access.services)
+        if WORKER in access.services:
+            require(recorded + len(access.wallets - access.old_wallets) <= 4096,
+                    "Wallet history may exceed the worker limit")
+        access.describe()
+        if not access.services:
             print("Already current. No services changed.")
             return
         op.compose_run("--dry-run", "up", "--no-deps", "--no-start", "--force-recreate",
-                       "--no-build", "--pull", "never", *SERVICES, label="Wallet Compose plan")
+                       "--no-build", "--pull", "never", *access.services, label="Wallet access Compose plan")
         if not args.apply:
             print("Check only. Use --apply during an idle maintenance window.")
             return
@@ -322,19 +390,21 @@ def execute(args):
             doc, now = desired.load_config()
             require(now == stamp and render(op, doc, live) == plan, "Plan changed during deployment")
 
-        activate(job, op, site, live, target, new, verify)
+        activate(job, op, site, live, target, access, verify)
         review = controller()
         review.compose += ["-f", str(site / "after-site.json")]
         review.preflight()
-        print("Verified the updated gate, X worker, launcher, storage exemptions and Vault relay.")
+        print("Wallet access verified. Gate, X worker, launcher and Vault relay checks passed.")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="update-wallet-access.sh", description=__doc__,
+                                     allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="Validate only (default)")
-    mode.add_argument("--apply", action="store_true", help="Apply the verified list in an idle window")
-    parser.add_argument("--allow-removals", action="store_true", help="Permit loss of storage exemptions")
+    mode.add_argument("--apply", action="store_true", help="Apply both lists in an idle window")
+    parser.add_argument("--allow-removals", action="store_true",
+                        help="Allow removal of whitelist entries or GPU credit granters")
     args = parser.parse_args()
     os.umask(0o077)
     try:

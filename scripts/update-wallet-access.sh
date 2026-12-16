@@ -5,4 +5,4 @@ set +v
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "$0")/.."
-exec python3 -B scripts/update_whitelist.py "$@"
+exec python3 -B scripts/update_wallet_access.py "$@"

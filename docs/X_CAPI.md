@@ -507,8 +507,11 @@ wallet switch must never give an earlier anonymous action an identity.
 
 ### Subsequent changes
 
-On the deployed Vault host, use the [wallet update command and site
+On the deployed Vault host, use the [wallet access command and site
 overlays](WALLET_DEPLOYMENT.md). Its default mode only checks the plan.
+Changing `AXONOS_GPU_CREDIT_GRANTERS` alone leaves X exclusions and the
+consent epoch unchanged. A granter is excluded when the wallet also
+qualifies under an exclusion rule.
 
 Keep the baseline fixed. Change the operational list and apply it consistently
 to the worker, gate and launcher. Saving a file alone does not update running

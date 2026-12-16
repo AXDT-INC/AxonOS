@@ -214,6 +214,10 @@ credit-grace session only; it never silently starts a new compute session.
 
 Set `AXONOS_GPU_CREDIT_GRANTERS` to a comma-separated list of operator wallet addresses in the gate configuration. After the gate loads the setting, each listed wallet can sign in and select **Your workspace → Grant GPU hours**. An empty list hides the action for everyone. The permission is independent of test credits, demo invites, and Intelligence access.
 
+On the Vault host, follow the [wallet access runbook](WALLET_DEPLOYMENT.md).
+Run `./scripts/update-wallet-access.sh --check` to see which lists changed.
+A granter-only update recreates the gate using the existing image.
+
 Enter the recipient wallet and a positive number of GPU hours (up to two decimal places), then select **Confirm grant**. Each hour adds 60 prepaid credits. The receipt shows the recipient balance immediately after the grant. Retrying the same submission returns its receipt. The ledger records the operator, recipient, and credited minutes.
 
 ### ETH deposits (primary payment rail)
