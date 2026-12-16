@@ -14,7 +14,7 @@ does not grant permission. Failed saves/withdrawals remain visible for retry.
 Navigation and wallet access do not depend on accepting, and an unanswered
 choice does not permit sharing.
 
-This uses the existing gate, context encryption, CAPI worker and schema 7. It
+This uses the existing gate, context encryption, CAPI worker and schema 8. It
 does not require landing keyrings, Vault objects, a landing database, a separate
 privacy worker, or the legacy `X_HANDOFF_ENABLED=true` protocol. The X access
 token remains worker-only. No new GitOps secret resources are needed.
@@ -28,6 +28,11 @@ notification. It keeps the consent choice, CSRF token and withdrawal capability
 on the app origin.
 
 ### Optional ad funnel events
+
+When [verified-wallet-only measurement](X_CAPI.md#verified-wallet-only-measurement)
+is active, AxonOS suppresses the first five actions below even if their IDs
+remain configured. A subsequent wallet cannot establish who made an earlier
+anonymous visit. The three wallet events still require valid consent.
 
 | Observed action | Backend event ID configuration |
 |---|---|

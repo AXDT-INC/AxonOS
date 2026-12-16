@@ -304,6 +304,114 @@ class ConfigTests(unittest.TestCase):
             status = x_capi.attribution_status(issued["context"])
         self.assertEqual(status["state"], "stale")
 
+    def test_verified_only_preserves_old_audience_and_disables_early_events(self):
+        first, second, other = ("0x" + ch * 40 for ch in "abc")
+        env = self.enabled_env(
+            X_CAPI_CONSENT_POLICY_EPOCH="2", AXONOS_WHITELISTED_WALLETS=first,
+            **{"X_CAPI_EVENT_" + name.upper(): name for name in x_capi.FUNNEL_EVENTS}
+        )
+        original = x_capi.load_config(env)
+        self.assertTrue(original.producer_ready)
+        with patch.dict(os.environ, env, clear=True):
+            os.environ["X_CAPI_TEST_WALLET_BASELINE"] = first
+            os.environ["AXONOS_WHITELISTED_WALLETS"] = first + "," + second
+            # Access policy prioritizes the primary list. Conversion policy
+            # must still exclude both, including a former baseline member.
+            os.environ["AXONOS_TEST_CREDIT_WALLETS"] = other
+            current = x_capi.load_config()
+            self.assertTrue(current.producer_ready)
+            self.assertEqual(current.policy_epoch, 2)
+            self.assertEqual(original.audience_scope, current.audience_scope)
+            self.assertTrue(current.wallet_exclusion_scope)
+            self.assertEqual(x_capi.browser_preferences_config()["funnel_events"], [])
+            for name in x_capi.MILESTONES:
+                self.assertEqual(current.event_ids[name], original.event_ids[name])
+            for wallet in (first, second, other):
+                self.assertFalse(x_capi.wallet_is_campaign_eligible(wallet))
+            self.assertTrue(x_capi.wallet_is_campaign_eligible("0x" + "d" * 40))
+            os.environ["AXONOS_WHITELISTED_WALLETS"] = second
+            self.assertFalse(x_capi.wallet_is_campaign_eligible(first))
+            self.assertEqual(x_capi.load_config().wallet_exclusion_scope,
+                             current.wallet_exclusion_scope)
+            for key in ("AXGT_REVENUE_WALLET", "AXONOS_GUEST_INVITE_MINTERS",
+                        "X_CAPI_EXCLUDED_WALLETS"):
+                with patch.dict(os.environ, {key: other}):
+                    self.assertNotEqual(x_capi.load_config().audience_scope,
+                                        original.audience_scope)
+
+    def test_verified_only_requires_a_valid_baseline_and_wallet_event(self):
+        env = self.enabled_env(X_CAPI_TEST_WALLET_BASELINE="none")
+        cfg = x_capi.load_config(env)
+        self.assertTrue(cfg.producer_ready)
+        self.assertEqual(cfg.audience_scope, x_capi.load_config(self.enabled_env()).audience_scope)
+        with patch.dict(os.environ, env, clear=True):
+            for value in ("bad", ",", "none,0x1", "0x" + "1" * 40 + ","):
+                os.environ["X_CAPI_TEST_WALLET_BASELINE"] = value
+                self.assertFalse(x_capi.load_config().producer_ready)
+                self.assertFalse(x_capi.wallet_is_campaign_eligible("0x" + "1" * 40))
+        for name in x_capi.MILESTONES:
+            env["X_CAPI_EVENT_" + name.upper()] = ""
+        env["X_CAPI_EVENT_APP_PAGE_VIEWED"] = "page"
+        self.assertFalse(x_capi.load_config(env).producer_ready)
+
+    @unittest.skipUnless(os.getenv("AXONOS_RUN_BROWSER_TESTS") == "1",
+                         "explicit browser integration opt-in is required")
+    def test_verified_only_browser_notice_and_no_early_events(self):
+        from playwright.sync_api import sync_playwright
+
+        app = "https://app.example.org"
+        env = self.enabled_env(
+            X_CAPI_ALLOWED_ORIGIN=app, X_CAPI_PRIVACY_LANDING_ORIGIN="https://example.org",
+            X_CAPI_TWCLID_CONTRACT_VERSION="browser-click-v1",
+            X_CAPI_TEST_WALLET_BASELINE="none", X_CAPI_CONSENT_POLICY_EPOCH="2",
+            **{"X_CAPI_EVENT_" + name.upper(): name for name in x_capi.FUNNEL_EVENTS}
+        )
+        with patch.dict(os.environ, env, clear=True):
+            status = x_capi.attribution_status()
+            self.assertTrue(status["preferences"]["enabled"])
+            self.assertEqual(status["preferences"]["funnel_events"], [])
+        source = (ROOT / "novnc-theme/app/privacy-preferences.js").read_text()
+        page_html = """<div id="axonos-attribution-preferences"></div>
+            <script type="module">
+                import {initializePrivacyPreferences} from '/preferences.js';
+                window.preferences = await initializePrivacyPreferences();
+            </script>"""
+        unexpected = []
+
+        def serve(route):
+            request = route.request
+            if request.url == app + "/":
+                route.fulfill(content_type="text/html", body=page_html)
+            elif request.url == app + "/preferences.js":
+                route.fulfill(content_type="application/javascript", body=source)
+            elif request.method == "GET" and request.url == app + "/api/x-attribution/status":
+                route.fulfill(json=status)
+            else:
+                unexpected.append(request.method)
+                route.abort()
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True, args=["--no-sandbox"])
+            try:
+                page = browser.new_page(service_workers="block")
+                page.set_default_timeout(5000)
+                page.route("**/*", serve)
+                page.goto(app)
+                page.get_by_role("button", name="Preferences", exact=True).click()
+                page.get_by_text("How your data is used", exact=True).click()
+                notice = page.locator(".axp-notice").inner_text()
+                self.assertIn("wallet verifications", notice)
+                self.assertNotIn("page views", notice)
+                page.get_by_role("button", name="Back", exact=True).click()
+                page.get_by_role("button", name="Accept optional").click()
+                page.wait_for_function("window.preferences?.permitted()")
+                for name in x_capi.FUNNEL_EVENTS:
+                    self.assertFalse(page.evaluate(
+                        "name => window.preferences.reportFunnel(name, 'unused', 'unused')", name))
+                self.assertEqual(unexpected, [])
+            finally:
+                browser.close()
+
     def test_worker_attestation_makes_epoch_rollback_irreversibly_unavailable(self):
         import tempfile
 
@@ -1628,8 +1736,9 @@ class ConfigTests(unittest.TestCase):
             body=[parse_method],
             decorator_list=[],
         )
-        from axonos_gate import x_capi_handoff_http
-        namespace = {"Base": Base, "handoff_http": x_capi_handoff_http}
+        from axonos_gate import vault_proxy, x_capi_handoff_http
+        namespace = {"Base": Base, "handoff_http": x_capi_handoff_http,
+                     "vault_proxy": vault_proxy}
         exec(
             compile(
                 ast.fix_missing_locations(
@@ -3418,7 +3527,7 @@ class PrivacyBoundaryTests(unittest.TestCase):
             "X_CAPI_CONFIG_GUARD_FILE", "X_CAPI_RUNTIME_HOST_DIR",
             "X_CAPI_PRIVACY_FENCE_DIR", "X_CAPI_ALLOW_TEST_PRIVACY_FENCE",
             "X_CAPI_PRIVACY_GLOBAL_RATE_LIMIT_PER_MIN", "X_CAPI_TEST_DB_URL",
-            "X_CAPI_WORKER_DB_ROLE",
+            "X_CAPI_WORKER_DB_ROLE", "X_CAPI_TEST_WALLET_BASELINE",
         }
         self.assertTrue(protected.issubset(session_launcher_service._FORBIDDEN_SESSION_ENV_NAMES))
         with patch.dict(os.environ, {"AXGT_HOST_SESSION_ENV_PASSTHROUGH": ",".join(protected)}, clear=True):

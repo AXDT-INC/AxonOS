@@ -305,7 +305,9 @@ async function start() {
         heading.append(title, close); card.append(heading);
         const text = element('p', 'axp-description', gpc()
             ? 'Your browser privacy signal keeps optional X conversion sharing off.'
-            : 'We use essential storage to run AxonOS. With your permission, X can measure ad visits to our landing page, AxonOS and AxonIntelligence, their Launch buttons, and eligible activity in the app.');
+            : funnelEvents.size
+                ? 'We use essential storage to run AxonOS. With your permission, X can measure ad visits to our landing page, AxonOS and AxonIntelligence, their Launch buttons, and eligible activity in the app.'
+                : 'We use essential storage to run AxonOS. With your permission, we share eligible wallet verifications, paid deposits and new sessions with X to measure ads.');
         text.id = 'axp-description'; card.append(text);
         if (expanded) renderDetails(card);
         else {
@@ -334,7 +336,9 @@ async function start() {
         essential.append(essentialCopy, element('span', 'axp-badge', 'Always on'));
         const optional = element('label', 'axp-category');
         const optionalCopy = element('div', 'axp-category-copy');
-        optionalCopy.append(element('strong', '', 'Advertising measurement'), element('p', '', 'Share eligible landing-page and app activity with X to measure ads.'));
+        optionalCopy.append(element('strong', '', 'Advertising measurement'), element('p', '', funnelEvents.size
+            ? 'Share eligible landing-page and app activity with X to measure ads.'
+            : 'Share eligible activity with X only after wallet verification.'));
         const box = document.createElement('input'); box.type = 'checkbox';
         box.className = 'axp-switch'; box.setAttribute('role', 'switch');
         box.setAttribute('aria-label', 'Advertising measurement');
@@ -343,7 +347,11 @@ async function start() {
         card.append(categories);
         const details = element('details', 'axp-notice');
         details.append(element('summary', '', 'How your data is used'));
-        details.append(element('p', '', 'If you allow sharing, X receives an ad-click ID, conversion type, time and deduplication ID for landing-page views, AxonOS and AxonIntelligence Launch clicks and page views, wallet verifications, paid deposits and new sessions. We do not send wallet addresses, payment amounts or desktop contents.'));
+        const events = funnelEvents.size
+            ? 'landing-page views, AxonOS and AxonIntelligence Launch clicks and page views, wallet verifications, paid deposits and new sessions'
+            : 'eligible wallet verifications, paid deposits and new sessions';
+        details.append(element('p', '', 'If you allow sharing, X receives an ad-click ID, conversion type, time and deduplication ID for ' +
+            events + '. We do not send wallet addresses, payment amounts or desktop contents.'));
         details.append(element('p', '', 'Your choice is saved in an app-host cookie for up to ' + Math.floor(lifetime / 86400000) + ' days and applies to this browser on the landing page and app. Attribution uses encrypted browser-held contexts; withdrawal capabilities remain until their attribution periods expire.'));
         details.append(element('p', '', 'You can change your choice here at any time. Rejecting stops new sharing and cancels unsent events after server confirmation. Sent or in-flight events may not be recallable. Clearing browser storage removes its withdrawal capabilities. Global Privacy Control keeps sharing off.'));
         details.append(element('p', '', 'These preferences cover X attribution, not all AxonOS data processing.'));

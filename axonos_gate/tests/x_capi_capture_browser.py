@@ -216,16 +216,19 @@ def run_capture_browser(
     gpc_marker = f"{marker}_GPC"
     needles = (marker, later_marker, gpc_marker)
     page_source = (_ROOT / "novnc-theme" / "vnc.html").read_text(encoding="utf-8")
-    bridge_source = (
-        _ROOT / "novnc-theme" / "app" / "x-attribution.js"
-    ).read_text(encoding="utf-8")
+    modules = {
+        path: (_ROOT / "novnc-theme" / path.lstrip("/")).read_text(encoding="utf-8")
+        for path in (MODULE_PATH, "/app/privacy-preferences.js")
+    }
     boundary = "    <!-- Icons - Using AxonOS icon.png -->"
     if boundary not in page_source:
         raise AssertionError("production vnc head boundary was not found")
     production_head = page_source.split(boundary, 1)[0]
     document = production_head + """
         <script>window.axonosCoreBootReached = true;</script>
-        </head><body><main id="capture-proof">capture proof</main></body></html>
+        </head><body><main id="capture-proof">capture proof</main>
+        <button id="axonos-privacy-trigger" type="button" hidden>Privacy settings</button>
+        <div id="axonos-attribution-preferences"></div></body></html>
     """
 
     try:
@@ -295,15 +298,26 @@ def run_capture_browser(
         if contains_marker(request.url) or contains_marker(body) or contains_marker(other_headers):
             unexpected_marker_transport_count += 1
 
-        if host == "app.example" and parsed.path == MODULE_PATH and parsed.query == "v=5":
+        if (host == "app.example" and parsed.path in modules
+                and f"'.{parsed.path}?{parsed.query}'" in production_head):
             route.fulfill(
                 status=200,
                 content_type="application/javascript; charset=utf-8",
                 headers={"Cache-Control": "no-store"},
-                body=bridge_source,
+                body=modules[parsed.path],
             )
             return
         if host == "app.example" and parsed.path in (STATUS_PATH, CONSENT_PATH):
+            # The preferences module first fetches public configuration. It
+            # must carry no identifier and cannot create an attribution ticket.
+            if (parsed.path == STATUS_PATH and request.method == "GET" and not body
+                    and not landing_header and not headers.get("x-axonos-attribution")):
+                payload, status = api_handler(request.method, parsed.path, headers, body)
+                if payload.get("context") or payload.get("csrf"):
+                    raise AssertionError("preferences bootstrap created a ticket")
+                route.fulfill(status=status, content_type="application/json",
+                              body=json.dumps(payload))
+                return
             action = ""
             try:
                 if body:
@@ -428,6 +442,7 @@ def run_capture_browser(
                 timeout=5000,
             )
             wait(page, "window.axonosCoreBootReached === true", "core sentinel did not run")
+            page.get_by_role("button", name="Conversion sharing", exact=True).click()
             wait(
                 page,
                 "Array.from(document.querySelectorAll('button')).some("
@@ -470,7 +485,8 @@ def run_capture_browser(
             initial_payload = matching_payload(call_phase="initial", path=STATUS_PATH)
             initial_expiry = _expiry(initial_payload)
             initial_ttl = initial_payload.get("attribution_ttl_days")
-            copy_text = page.locator("#axonos-x-consent p").first.text_content() or ""
+            page.locator("#axonos-x-consent summary").click()
+            copy_text = page.locator("#axonos-x-consent details p").inner_text()
             if initial_expiry is not None:
                 localized_expiry = page.evaluate(
                     "epoch => new Date(epoch * 1000).toLocaleString()", initial_expiry

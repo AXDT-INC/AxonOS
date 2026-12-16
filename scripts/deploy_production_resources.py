@@ -27,7 +27,7 @@ def require(ok, message):
 
 EXCLUSIONS = ('AXGT_REVENUE_WALLET', 'AXONOS_TEST_CREDIT_WALLETS',
               'AXONOS_WHITELISTED_WALLETS', 'AXONOS_GUEST_INVITE_MINTERS',
-              'X_CAPI_EXCLUDED_WALLETS')
+              'X_CAPI_EXCLUDED_WALLETS', 'X_CAPI_TEST_WALLET_BASELINE')
 CAPI_SERVICES = ('x-capi-postgres', 'x-capi-worker', 'x-capi-db-init')
 CAPI_VOLUMES = ('x_capi_runtime', 'x_capi_privacy_fence', 'x_capi_postgres_data')
 COMPOSE_PREFIX = 'com.docker.compose.'

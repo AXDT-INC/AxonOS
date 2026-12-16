@@ -55,7 +55,8 @@ def _handoff_migration_text(schema, owner, worker):
     text = (root / "008_x_capi_handoff.sql").read_text()
     text += "\n" + (root / "009_x_capi_funnel.sql").read_text()
     text += "\n" + (root / "010_x_capi_intelligence.sql").read_text()
-    for name in ("008_x_capi_v4_preflight.sql", "008_x_capi_v5_postflight.sql", "009_x_capi_v6_postflight.sql", "010_x_capi_v7_postflight.sql"):
+    text += "\n" + (root / "011_x_capi_wallet_exclusions.sql").read_text()
+    for name in ("008_x_capi_v4_preflight.sql", "008_x_capi_v5_postflight.sql", "009_x_capi_v6_postflight.sql", "010_x_capi_v7_postflight.sql", "011_x_capi_v8_postflight.sql"):
         text = text.replace("\\ir " + name, (root / name).read_text())
     text = text.replace(_MIGRATION_SEARCH_PATH, 'SET LOCAL search_path = "' + schema + '";')
     for variable, role in (("owner_role", owner), ("worker_role", worker)):
@@ -294,6 +295,8 @@ class PostgresOutboxTests(unittest.TestCase):
             cur.execute(funnel[funnel.index("ALTER TABLE"):funnel.index("\\ir 009_")])
             intel = (Path(__file__).resolve().parents[1] / "migrations" / "010_x_capi_intelligence.sql").read_text()
             cur.execute(intel[intel.index("ALTER TABLE"):intel.index("\\ir 010_")])
+            policy = (Path(__file__).resolve().parents[1] / "migrations" / "011_x_capi_wallet_exclusions.sql").read_text()
+            cur.execute(policy[policy.index("ALTER TABLE"):policy.index("\\ir 011_")])
         conn.commit()
         conn.close()
 
@@ -2492,6 +2495,148 @@ class PostgresOutboxTests(unittest.TestCase):
             self.assertEqual(cur.fetchone()[0], 1)
         conn.close()
 
+    def test_wallet_upgrade_keeps_epoch_two_ticket_and_rejects_policy_drift(self):
+        from axonos_gate import x_capi, x_capi_worker as worker
+
+        original, added, visitor = ("0x" + ch * 40 for ch in "123")
+        env = {
+            "X_CAPI_MODE": "dry_run", "X_CAPI_DEPLOYMENT_ID": "test",
+            "X_CAPI_PIXEL_ID": "test-pixel", "X_CAPI_EVENT_WALLET_VERIFIED": "verified",
+            "X_CAPI_EVENT_APP_PAGE_VIEWED": "page", "X_CAPI_ALLOWED_ORIGIN": "https://app.example",
+            "X_CAPI_CONSENT_POLICY_EPOCH": "2", "AXONOS_WHITELISTED_WALLETS": original,
+            "X_CAPI_ALLOW_TEST_CONFIG_GUARD_FILE": "1", "X_CAPI_CONFIG_GUARD_FILE": self.guard_path,
+            "X_CAPI_WORKER_UID": str(os.geteuid()), "X_CAPI_ALLOW_TEST_CONFIG_GUARD_BYPASS": "0",
+        }
+        conn = self.connect()
+        self.addCleanup(conn.close)
+        with patch.dict(os.environ, env):
+            legacy = x_capi.load_config()
+            self.assertTrue(worker.enforce_config_guard(conn, legacy))
+            click = "exampleclick1234567890"
+            issued = x_capi.attribution_status(landing_twclid=click)
+            grant, code = x_capi.update_consent(
+                context_token=issued["context"], csrf_token=issued["csrf"],
+                action="grant", landing_twclid=click, origin=legacy.allowed_origin)
+            self.assertEqual(code, 200)
+            token = grant["context"]
+            os.environ["AXONOS_WHITELISTED_WALLETS"] = original + "," + added
+            self.assertFalse(worker.enforce_config_guard(conn, x_capi.load_config()))
+            os.environ["X_CAPI_TEST_WALLET_BASELINE"] = "none"
+            self.assertFalse(worker.enforce_config_guard(conn, x_capi.load_config()))
+            os.environ["X_CAPI_TEST_WALLET_BASELINE"] = original
+            current = x_capi.load_config()
+            self.assertFalse(worker.verify_config_guard(conn, current))
+            self.assertFalse(x_capi.config_guard_current(current))
+            self.assertTrue(worker.enforce_config_guard(conn, current))
+            self.assertTrue(worker.verify_config_guard(conn, current))
+            self.assertTrue(x_capi.config_guard_current(current))
+            self.assertFalse(x_capi.config_guard_current(legacy))
+            self.assertFalse(worker.enforce_config_guard(conn, legacy))
+            self.assertEqual(x_capi.attribution_status(token)["state"], "granted")
+            self.assertIsNone(x_capi.authenticated_context(token, added, lambda: True))
+            self.assertIsNotNone(x_capi.authenticated_context(token, visitor, lambda: True))
+            ticket = x_capi.decode_context_ticket(token)
+            moment = time.time() + 1
+            self.assertTrue(worker._event_ticket_is_current(ticket, current, int(moment*1000), moment))
+            self.assertEqual(ticket["policy_epoch"], 2)
+            with conn, conn.cursor() as cur:
+                cur.execute("SELECT max_policy_epoch,wallet_revision FROM x_capi_config_guard")
+                self.assertEqual(cur.fetchone(), (2, 1))
+            for key in ("X_CAPI_PIXEL_ID", "X_CAPI_EVENT_WALLET_VERIFIED",
+                        "X_CAPI_DEPLOYMENT_ID"):
+                with patch.dict(os.environ, {key: "different"}):
+                    self.assertFalse(worker.enforce_config_guard(conn, x_capi.load_config()))
+            self.assertTrue(worker.enforce_config_guard(conn, current))
+            os.environ["AXONOS_WHITELISTED_WALLETS"] += "," + visitor
+            newer = x_capi.load_config()
+            self.assertFalse(x_capi.config_guard_current(newer))
+            self.assertTrue(worker.enforce_config_guard(conn, newer))
+            self.assertFalse(worker.verify_config_guard(conn, current))
+            self.assertFalse(x_capi.config_guard_current(current))
+            self.assertTrue(x_capi.config_guard_current(newer))
+            self.assertEqual(x_capi.attribution_status(token)["state"], "granted")
+            with conn, conn.cursor() as cur:
+                cur.execute("SELECT max_policy_epoch,wallet_revision FROM x_capi_config_guard")
+                self.assertEqual(cur.fetchone(), (2, 2))
+                # Simulate restoration of older DB state with the file intact.
+                cur.execute("UPDATE x_capi_config_guard SET wallet_revision=1")
+            self.assertFalse(worker.verify_config_guard(conn, newer))
+            self.assertFalse(worker.enforce_config_guard(conn, newer))
+
+    def test_wallet_exclusion_cancels_queued_work_and_blocks_stale_claims(self):
+        from axonos_gate import x_capi, x_capi_worker as worker
+
+        excluded, allowed = ("0x" + ch * 40 for ch in "ab")
+        conn = self.connect()
+        self.addCleanup(conn.close)
+        cfg = self.worker_cfg()
+        cfg.event_ids = {"session_started": "e"}
+        self.assertTrue(worker.enforce_config_guard(conn, cfg))
+
+        def bind(cur, wallet, suffix):
+            handle = self.seed_context(cur, suffix)
+            cur.execute("""UPDATE x_capi_attribution_contexts
+                              SET wallet_hash=%s, wallet_bound_at=2 WHERE id=%s""",
+                        (x_capi.keyed_internal_hash("wallet", wallet), handle))
+            return handle
+
+        with conn, conn.cursor() as cur:
+            first = bind(cur, excluded, "a")
+            second = bind(cur, allowed, "b")
+            unbound = self.seed_context(cur, "c")
+            self.seed_outbox(cur, first, "1")
+        leased = worker.claim_job(conn, "sender", 10)
+        with conn, conn.cursor() as cur:
+            self.seed_outbox(cur, first, "2", "retrying")
+            self.seed_outbox(cur, first, "3")
+            self.seed_outbox(cur, first, "4", "dry_run")
+            self.seed_outbox(cur, unbound, "5")
+            early = self.seed_outbox(cur, second, "6")
+            cur.execute("UPDATE x_capi_outbox SET milestone='app_page_viewed' WHERE conversion_id=%s",
+                        (early,))
+            eligible = self.seed_outbox(cur, second, "7")
+            accepted = self.seed_outbox(cur, first, "8", "accepted")
+            cur.execute("UPDATE x_capi_capacity SET outbox_active_count=outbox_active_count-1")
+
+        def dispatch(job):
+            return worker.begin_dispatch(conn, job, 11, cfg.policy_version, 24,
+                                         cfg.policy_epoch, cfg.audience_scope)
+
+        with patch.dict(os.environ, {"X_CAPI_TEST_WALLET_BASELINE": "none",
+                                     "AXONOS_WHITELISTED_WALLETS": excluded}):
+            cfg.wallet_exclusion_scope = x_capi.load_config().wallet_exclusion_scope
+            with patch.object(x_capi, "load_config", return_value=cfg):
+                self.assertTrue(worker.enforce_config_guard(conn, cfg))
+                self.assertTrue(worker.enforce_config_guard(conn, cfg))
+                self.assertEqual(dispatch(leased), "lease_lost")
+                with conn, conn.cursor() as cur:
+                    cur.execute("""SELECT count(*) FROM x_capi_outbox WHERE status='cancelled'
+                                    AND twclid IS NULL AND lease_token IS NULL""")
+                    self.assertEqual(cur.fetchone()[0], 6)
+                    cur.execute("SELECT outbox_active_count FROM x_capi_capacity")
+                    self.assertEqual(cur.fetchone()[0], 1)
+                    cur.execute("SELECT status FROM x_capi_outbox WHERE conversion_id=%s", (accepted,))
+                    self.assertEqual(cur.fetchone()[0], "accepted")
+                other = worker.claim_job(conn, "sender", 10)
+                self.assertEqual(other["conversion_id"], eligible)
+                self.assertEqual(dispatch(other), "allowed")
+            os.environ["AXONOS_WHITELISTED_WALLETS"] = ""
+            cfg.wallet_exclusion_scope = x_capi.load_config().wallet_exclusion_scope
+            self.assertTrue(worker.enforce_config_guard(conn, cfg))
+            with patch.object(x_capi, "load_config", return_value=cfg):
+                # Simulate obsolete writers creating fresh work after removal.
+                for index, context in enumerate((first, unbound), start=9):
+                    with conn, conn.cursor() as cur:
+                        self.seed_outbox(cur, context, format(index, "x"))
+                    late = worker.claim_job(conn, "other", 10)
+                    self.assertEqual(dispatch(late), "wallet_excluded")
+                    self.assertTrue(worker.finish_job(
+                        conn, late, {"action": "cancel", "code": "wallet_excluded"}, 11))
+                self.assertIsNone(worker.claim_job(conn, "other", 12))
+            attestation = Path(self.guard_path).read_text()
+            self.assertNotIn(excluded, attestation)
+            self.assertNotIn(x_capi.keyed_internal_hash("wallet", excluded), attestation)
+
     def test_config_guard_allows_advance_then_rejects_epoch_rollback(self):
         from axonos_gate import x_capi, x_capi_worker
 
@@ -3635,6 +3780,19 @@ class PostgresOutboxTests(unittest.TestCase):
         "explicit browser integration opt-in is required",
     )
     def test_browser_initial_capture_to_real_dry_run_and_revocation(self):
+        self._browser_capture_and_revocation()
+
+    @unittest.skipUnless(
+        os.getenv("AXONOS_RUN_BROWSER_TESTS") == "1",
+        "explicit browser integration opt-in is required",
+    )
+    def test_browser_verified_only_eligible_conversion_and_revocation(self):
+        with patch.dict(os.environ, {"X_CAPI_TEST_WALLET_BASELINE": "none",
+                                     "AXONOS_WHITELISTED_WALLETS": "0x" + "b" * 40,
+                                     "X_CAPI_EVENT_APP_PAGE_VIEWED": "synthetic-page"}):
+            self._browser_capture_and_revocation()
+
+    def _browser_capture_and_revocation(self):
         """Real browser capture/consent plus PG, not marketing/auth E2E.
 
         Browser API requests call the actual attribution functions; the consent
@@ -3818,6 +3976,10 @@ class PostgresOutboxTests(unittest.TestCase):
                     self.assertTrue(ticket[field] == initial[field], field)
                 self.assertEqual(ticket["expires_at"], initial["lifecycle_expires_at"])
                 observed["grant_ticket"] = ticket
+                if cfg.wallet_exclusion_scope:
+                    self.assertIsNone(x_capi.authenticated_context(
+                        context, "0x" + "b" * 40, lambda: True))
+                    self.assertEqual(x_capi.browser_preferences_config(cfg)["funnel_events"], [])
                 with conn.cursor() as cur:
                     for table in ("x_capi_attribution_contexts", "x_capi_outbox"):
                         cur.execute("SELECT count(*) FROM " + table)
@@ -4027,7 +4189,7 @@ class PostgresOutboxTests(unittest.TestCase):
 
     def test_z_owner_and_column_grants_are_enforced(self):
         # Historical 004 guards need their exact v4 input, independent of the
-        # v5 data-path fixture. Preserve both historical and current coverage.
+        # current data-path fixture. Preserve both historical and current coverage.
         previous_schema, previous_options = self.__class__.schema, self.__class__.options
         schema = "xcapimigration_" + uuid.uuid4().hex[:16]
         admin = self.psycopg2.connect(TEST_URL)
@@ -4318,12 +4480,12 @@ class PostgresOutboxTests(unittest.TestCase):
                 )
         worker_conn.rollback()
         # Advance the exact historical catalog through the production migration,
-        # including both read-only pre/postflight checks, before v5 readiness.
+        # including both read-only pre/postflight checks, before readiness.
         upgraded = self.connect()
         with upgraded.cursor() as cur:
             cur.execute(_handoff_migration_text(self.schema, owner, worker))
         upgraded.close()
-        postflight = _migration_text("008_x_capi_v5_postflight.sql", self.schema)
+        postflight = _migration_text("011_x_capi_v8_postflight.sql", self.schema)
         for variable, role in (("owner_role", owner), ("worker_role", worker)):
             postflight = postflight.replace(':"' + variable + '"', '"' + role + '"')
             postflight = postflight.replace(":'" + variable + "'", "'" + role + "'")
@@ -4410,7 +4572,7 @@ class PostgresOutboxTests(unittest.TestCase):
             with repair.cursor() as cur:
                 # Restore only the ACLs deliberately changed above, using the
                 # unchanged reviewed core grant statements. Do not execute the
-                # v4-only migration against v5 or bypass catalog attestation.
+                # v4-only migration against a later schema or bypass catalog attestation.
                 core_acl_start = grants.index("ALTER TABLE x_capi_schema_meta OWNER")
                 core_acl_end = grants.index("CREATE TEMPORARY TABLE x_capi_expected_table_acl")
                 cur.execute(grants[core_acl_start:core_acl_end])
@@ -4421,7 +4583,7 @@ class PostgresOutboxTests(unittest.TestCase):
             with worker_conn.cursor() as cur:
                 self.assertTrue(x_capi_worker._database_role_is_isolated(cur))
 
-            # A current-schema postflight must not bless an existing v5 label whose
+            # A current-schema postflight must not bless a version label whose
             # catalog contains a hidden side effect. PostgreSQL checks trigger
             # function EXECUTE at CREATE time, so revoke it afterward to prove
             # the exact catalog check catches what privilege probing cannot.

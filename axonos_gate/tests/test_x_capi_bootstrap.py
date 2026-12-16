@@ -364,7 +364,7 @@ SELECT count(*)=count(DISTINCT (
                 result = docker(["exec", "-i", postgres, "/bin/sh", "-c", probe],
                                 input_text=worker_password + "\n")
                 self.assertEqual(result.stdout.splitlines(), [
-                    "4", WORKER + "|f|f|f|f|f|f|f|t|f|f",
+                    "8", WORKER + "|f|f|f|f|f|f|f|t|f|f",
                     OWNER + "|f|f|f|f|f|f", "t",
                 ])
 

@@ -268,7 +268,8 @@ class ResourceAttestationTests(unittest.TestCase):
         # neither the repository .env nor operator Docker configuration is read.
         with tempfile.TemporaryDirectory(prefix='.deploy-compose-', dir=ROOT) as directory:
             project = Path(directory)
-            (project / '.env').write_text('X_CAPI_MODE=off\nPASSWORD=SYNTHETIC_ONLY\n')
+            (project / '.env').write_text('X_CAPI_MODE=off\nPASSWORD=SYNTHETIC_ONLY\n'
+                                          'X_CAPI_TEST_WALLET_BASELINE=none\n')
             (project / 'docker-config').mkdir()
             for filename in ('docker-compose.yml', 'docker-compose.x-capi.yml'):
                 shutil.copyfile(ROOT / filename, project / filename)
@@ -287,6 +288,8 @@ class ResourceAttestationTests(unittest.TestCase):
             output([*combined, 'config', '--quiet'])
             document = json.loads(output([*combined, 'config', '--format', 'json']))
             resources.validate_shared(document, ROOT)
+            for service in ('axonos', 'x-capi-worker'):
+                self.assertEqual(document['services'][service]['environment']['X_CAPI_TEST_WALLET_BASELINE'], 'none')
             for service in ('axonos-launcher', 'postgres'):
                 for field in ('command', 'entrypoint'):
                     self.assertIsNone(document['services'][service].get(field))
@@ -447,7 +450,8 @@ class ResourceAttestationTests(unittest.TestCase):
                            ('X_CAPI_DEPLOYMENT_ID', 'elsewhere'), ('X_CAPI_PIXEL_ID', 'pixel2'),
                            ('X_CAPI_ATTRIBUTION_TTL_DAYS', '8'), ('X_CAPI_MAX_EVENT_AGE_HOURS', '25'),
                            ('X_CAPI_QUEUE_LIMIT', '20000'), ('X_CAPI_CONTEXT_LIMIT', '20000'),
-                           ('X_CAPI_PRIVACY_RECOVERY_EPOCH', 'changed')):
+                           ('X_CAPI_PRIVACY_RECOVERY_EPOCH', 'changed'),
+                           ('X_CAPI_TEST_WALLET_BASELINE', 'none')):
             with self.subTest(key=key):
                 self.payload = fixture()
                 self.payload['config']['services']['x-capi-worker']['environment'][key] = value

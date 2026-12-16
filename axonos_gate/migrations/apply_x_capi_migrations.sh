@@ -122,11 +122,16 @@ fi
 if [ "$schema_version" = "6" ]; then
     psql -X -w -v ON_ERROR_STOP=1 -v owner_role="$1" -v worker_role="$2" \
         -f "$migration_dir/010_x_capi_intelligence.sql"
-elif [ "$schema_version" = "7" ]; then
-    # A restart verifies the exact v7 catalog/ACL without reinterpreting v4.
-    { printf '%s\n' 'BEGIN;' ; cat "$migration_dir/010_x_capi_v7_postflight.sql"; printf '%s\n' 'ROLLBACK;'; } |
+    schema_version=7
+fi
+if [ "$schema_version" = "7" ]; then
+    psql -X -w -v ON_ERROR_STOP=1 -v owner_role="$1" -v worker_role="$2" \
+        -f "$migration_dir/011_x_capi_wallet_exclusions.sql"
+elif [ "$schema_version" = "8" ]; then
+    # A restart verifies the current catalog/ACL without replaying grants.
+    { printf '%s\n' 'BEGIN;' ; cat "$migration_dir/011_x_capi_v8_postflight.sql"; printf '%s\n' 'ROLLBACK;'; } |
         psql -X -w -v ON_ERROR_STOP=1 -v owner_role="$1" -v worker_role="$2"
 else
-    echo "unsupported existing X CAPI schema; reviewed schema 4, 5, 6 or 7 required" >&2
+    echo "unsupported existing X CAPI schema; reviewed schema 4 through 8 required" >&2
     exit 65
 fi

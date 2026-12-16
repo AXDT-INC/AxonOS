@@ -44,7 +44,7 @@ IDs. Only `off` and synthetic `dry_run` are stageable.
 | `X_CAPI_ALLOWED_ORIGIN` | blank | One exact ASCII app origin, required outside `off`; HTTPS is required for `live`. |
 | `X_CAPI_DEPLOYMENT_ID` | blank | Explicit deployment namespace bound into every context; required outside `off`. |
 | `X_CAPI_CONSENT_POLICY_VERSION` | `x-capi-v1` | Version recorded with explicit consent. |
-| `X_CAPI_CONSENT_POLICY_EPOCH` | blank | Required positive monotonic generation. Never lower or reuse it for changed configuration/key material. |
+| `X_CAPI_CONSENT_POLICY_EPOCH` | blank | Required positive monotonic generation for the consent policy. Never lower it. With a frozen test wallet baseline, operational wallet changes have a separate revision. |
 | `X_CAPI_ATTRIBUTION_TTL_DAYS` | `7` | Product retention default; configurable 1–90 days. |
 | `X_CAPI_MAX_EVENT_AGE_HOURS` | `24` | Product send-age default; configurable 1–720 hours. |
 | `X_CAPI_SEND_VALUES` | `false` | Must remain false in v1; no trustworthy typed USD field exists. |
@@ -52,6 +52,7 @@ IDs. Only `off` and synthetic `dry_run` are stageable.
 | `X_CAPI_CONTEXT_LIMIT` | `10000` | Bounded durable-context capacity, configurable 100–1,000,000. |
 | `X_CAPI_PRODUCTION_CHAIN_IDS` | `1,8453` | Unique positive EVM chain IDs eligible for paid deposit signals. Missing/unknown verifier provenance is skipped. |
 | `X_CAPI_EXCLUDED_WALLETS` | blank | Additional comma-separated valid wallets excluded from binding/reporting. Invalid entries fail readiness. |
+| `X_CAPI_TEST_WALLET_BASELINE` | blank | Enables [verified-wallet-only measurement](X_CAPI.md#verified-wallet-only-measurement) when set. Freeze the previously active union of both test wallet lists once, or use `none` for a previously empty union. Always keep this setting identical on gate and worker. Blank retains the original policy on installations that have never activated the new mode. |
 | `X_CAPI_TWCLID_CONTRACT_VERSION` | blank | Operator identifier for the verified vendor click-ID contract; required in `live`. |
 | `X_CAPI_TWCLID_CHARSET` | `url_safe` | `lower_alnum`, `alnum`, or `url_safe`; must be explicitly pinned in `live`. |
 | `X_CAPI_TWCLID_MIN_LENGTH` / `X_CAPI_TWCLID_MAX_LENGTH` | `8` / `256` | Validated click-ID bounds; both must be explicitly pinned in `live`. |

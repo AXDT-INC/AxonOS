@@ -437,11 +437,11 @@ database network; its bootstrap credential is mounted only into the one-shot
 database initializer. The shared gate receives only the context encryption key
 and local runtime/privacy volumes. The privileged launcher and tenant
 containers receive none of these values.
-Both the grants migration and worker readiness compare the complete pinned
-PostgreSQL-15 catalog against the reviewed v4 schema: relation kinds, ordered
-columns/types/defaults, checks/keys/FK, indexes/predicates, internal FK triggers,
-and absence of user triggers, rules, RLS policies, inheritance, unexpected
-relations, and logical publication. A version-4 label alone is never trusted.
+The migrations validate each supported PostgreSQL 15 catalog in sequence.
+Worker readiness requires the exact schema 8 catalog. Checks cover relation
+kinds, ordered columns, types, defaults, constraints, indexes, predicates and
+internal foreign-key triggers. They reject user triggers, rules, RLS policies,
+inheritance, unexpected relations and logical publication.
 
 The current worker joins only the internal dedicated-database network and has
 no Internet-capable Compose network or third-party HTTP client dependency. A future live
@@ -463,13 +463,70 @@ After reading or advancing the database-backed configuration high-water, the
 worker atomically publishes `/run/axonos-x-capi/config-guard.json` as a
 worker-owned mode-0600 canonical JSON attestation. It contains only version,
 configured state, maximum policy epoch, deployment-ID hash, dry/live mode,
-policy version, audience-scope hash, and a one-way primary context-key
-fingerprint—never raw pixel/event/click IDs or a secret. The worker-only HMAC
+policy version, audience-scope hash and a one-way primary context-key
+fingerprint. Verified-wallet-only mode adds a revision and digests of the
+current exclusions and accumulated suppression history. No raw identifiers or
+individual wallet hashes are published. The worker-only HMAC
 key fingerprint remains solely in PostgreSQL. A generation advance first replaces it with a fail-closed
 `configured:false` marker, commits the database change, then publishes the new
 durable row. Thus a crash cannot leave an older generation attested. The gate
 must reject active attribution unless this file exactly matches its current
 validated scope; a rejected rollback still republishes the durable high-water.
+
+## Verified-wallet-only measurement
+
+Use this mode when test wallets must never generate X conversions. AxonOS
+reports eligible wallet verifications, confirmed paid deposits and new
+sessions only after verification and consent. It suppresses landing-page,
+application and Intelligence page views and launch clicks for everyone.
+Without an authenticated wallet these actions cannot be screened. A later
+wallet switch must never give an earlier anonymous action an identity.
+
+### First activation
+
+1. Use the **currently active** union of `AXONOS_TEST_CREDIT_WALLETS` and
+   `AXONOS_WHITELISTED_WALLETS` as the value of `X_CAPI_TEST_WALLET_BASELINE`
+   on the gate and worker. Use comma-separated addresses, or the literal
+   `none` if both lists were empty. Exclude additions that are only staged.
+   The baseline itself always excludes these addresses. Do not log the lists.
+2. Keep the deployment ID, keys, origin, pixel, three wallet event mappings,
+   consent epoch and other policy inputs unchanged. The worker must reproduce
+   the exact prior audience fingerprint. A mismatch stops activation. Correct
+   the baseline or resolve the policy change independently. Never clear the
+   guard, privacy controls or existing data to force a match.
+3. Coordinate the service upgrade with dispatch paused and the old worker
+   stopped. Preserve the database, runtime and privacy volumes. Migration
+   `011_x_capi_wallet_exclusions.sql` upgrades the dedicated X database from
+   schema 7 to 8 after validating its existing catalog and privileges.
+   This migration does not change the consent epoch or the billing database.
+   A schema 7 worker cannot serve schema 8.
+4. Start the upgraded worker with the intended operational lists. Verify the
+   independent attestation and worker readiness before enabling the matching
+   gate and launcher. Verify storage exemption agreement and any separately
+   managed Vault or proxy configuration before admitting users.
+
+### Subsequent changes
+
+Keep the baseline fixed. Change the operational list and apply it consistently
+to the worker, gate and launcher. Saving a file alone does not update running
+processes. Both operational lists suppress conversions even when only one
+controls billing. The revenue wallet, explicit guest minters and explicit
+`X_CAPI_EXCLUDED_WALLETS` remain part of the consent fingerprint.
+
+The worker serializes activation with dispatch. In one transaction it records
+keyed wallet hashes, cancels matching unsent work and all early or unbound
+events, clears claim tokens and click IDs from cancelled jobs, and releases
+queue capacity. It checks membership again at ingestion and immediately
+before sending. Accepted records and deduplication keys survive. A request
+already in flight can finish before activation takes effect.
+
+Removing a wallet from operational access leaves its conversion exclusion in
+place. The accumulated set is limited to 4,096 distinct hashes. Exceeding the
+limit stops activation. Re-enabling a previously excluded wallet for ads would
+require a separately reviewed policy change. No routine removal or restart
+replays earlier events. Once active, clearing the baseline cannot revert to
+anonymous measurement. If a compatible worker is unavailable, keep dispatch
+stopped and preserve the database and independent attestation.
 
 ## Operator runbook (do not execute without approval)
 
@@ -486,11 +543,12 @@ preserves the actual first deployment commands and recovery chronology.
    never migrates or joins the existing AxonOS production database/network.
    Back up the dedicated volume before every later schema/image change and keep
    `X_CAPI_MODE=off` until postflight succeeds. There is no down migration.
-   A pre-v4 X CAPI database is deliberately **not** upgraded in place: preserve
-   its backup for audit, provision a fresh dedicated v4 database, and cut over
-   only after validation. Do not copy old click IDs, contexts, dedupe keys, or
-   pending jobs into v4, because doing so could re-export identifiers or replay
-   conversions. The runner accepts only a fresh schema or exact version 4.
+   The runner accepts a fresh database or an exact schema from versions 4
+   through 8. It upgrades supported versions in sequence and verifies schema 8.
+   For databases older than version 4, preserve the backup for audit, provision
+   a fresh dedicated database and cut over only after validation. Copying
+   records from unsupported versions could replay conversions or re-export
+   identifiers.
 2. Database bootstrap creates exactly two application roles: a NOLOGIN owner
    and a distinct least-privilege LOGIN worker. The public gate has no CAPI DB
    credential or grants. For manual DBA execution against the dedicated
@@ -511,8 +569,8 @@ preserves the actual first deployment commands and recovery chronology.
    worker. Before its first persistent change, the initializer requires the
    exact configured superuser/database, PostgreSQL 15, only the stock
    administrative databases plus the CAPI database, only the expected roles,
-   and no unrelated user schema/object/default state. It then runs the fresh or
-   exact-v4 catalog preflight read-only. Public database ACL changes are bounded
+   and no unrelated user schema/object/default state. It then checks the fresh
+   or version-specific catalog in read-only mode. Public database ACL changes are bounded
    to the configured database plus `postgres` and `template1`; there is no
    open-ended cluster sweep. A new worker login has no usable password, and an
    existing password is not rotated until every schema/ACL postflight succeeds.

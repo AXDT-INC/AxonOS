@@ -243,10 +243,54 @@ class Config:
     context_limit: int
     production_chain_ids: Tuple[int, ...]
     errors: Tuple[str, ...]
+    # Empty on legacy installations. This digest belongs to worker readiness,
+    # never to the browser ticket or to a public identifier.
+    wallet_exclusion_scope: str = ""
 
     @property
     def producer_ready(self) -> bool:
         return self.mode in ("dry_run", "live") and not self.errors
+
+
+def _wallet_list(raw: str) -> frozenset[str]:
+    if len(raw) > 4096 or raw.count(",") >= 256:
+        raise ValueError("wallet list exceeds its limit")
+    values = {item.strip().lower() for item in raw.split(",") if item.strip()}
+    if any(not _WALLET_RE.fullmatch(item) for item in values):
+        raise ValueError("invalid wallet address")
+    return frozenset(values)
+
+
+def wallet_exclusions(environ=None):
+    """Return the consent baseline and the effective conversion exclusions.
+
+    A nonempty baseline freezes only the two operational lists. The other
+    exclusions remain part of the original consent guard. Never apply the
+    billing fallback here, both lists must suppress conversions.
+    """
+    env = os.environ if environ is None else environ
+    fixed = frozenset()
+    for key in ("AXGT_REVENUE_WALLET", "AXONOS_GUEST_INVITE_MINTERS",
+                "X_CAPI_EXCLUDED_WALLETS"):
+        fixed |= _wallet_list(env.get(key) or "")
+    active = (_wallet_list(env.get("AXONOS_TEST_CREDIT_WALLETS") or "")
+              | _wallet_list(env.get("AXONOS_WHITELISTED_WALLETS") or ""))
+    baseline = (env.get("X_CAPI_TEST_WALLET_BASELINE") or "").strip()
+    if not baseline:
+        return fixed | active, fixed | active
+    if baseline != "none":
+        # The initial union may span both bounded lists.
+        if len(baseline) > 8192 or baseline.count(",") >= 512:
+            raise ValueError("wallet baseline exceeds its limit")
+        for item in baseline.split(","):
+            if not _WALLET_RE.fullmatch(item.strip().lower()):
+                raise ValueError("invalid wallet baseline")
+        fixed |= frozenset(item.strip().lower() for item in baseline.split(","))
+    return fixed, fixed | active
+
+
+def _exclusion_digest(wallets) -> str:
+    return _hash(json.dumps(sorted(wallets), separators=(",", ":"), ensure_ascii=True))
 
 
 def load_config(environ: Optional[Mapping[str, str]] = None) -> Config:
@@ -270,6 +314,12 @@ def load_config(environ: Optional[Mapping[str, str]] = None) -> Config:
         if event_id and not _valid_vendor_id(event_id):
             errors.append(f"{name} has an invalid format")
         event_ids[milestone] = event_id
+    verified_only = bool(get("X_CAPI_TEST_WALLET_BASELINE"))
+    if verified_only:
+        # Consent alone cannot distinguish a whitelisted visitor. Do not
+        # attribute earlier clicks to a different wallet on a later switch.
+        for milestone in FUNNEL_EVENTS:
+            event_ids[milestone] = ""
     ttl_raw = get("X_CAPI_ATTRIBUTION_TTL_DAYS", "7")
     age_raw = get("X_CAPI_MAX_EVENT_AGE_HOURS", "24")
     limit_raw = get("X_CAPI_QUEUE_LIMIT", "10000")
@@ -400,34 +450,13 @@ def load_config(environ: Optional[Mapping[str, str]] = None) -> Config:
             break
         production_chain_ids.append(chain_id)
 
-    exclusion_wallets = set()
-    exclusion_config_valid = True
-    for exclusion_env in (
-        "AXGT_REVENUE_WALLET",
-        "AXONOS_TEST_CREDIT_WALLETS",
-        "AXONOS_WHITELISTED_WALLETS",
-        "AXONOS_GUEST_INVITE_MINTERS",
-        "X_CAPI_EXCLUDED_WALLETS",
-    ):
-        exclusion_raw = get(exclusion_env)
-        exclusion_items = exclusion_raw.split(",") if exclusion_raw else []
-        if len(exclusion_raw) > 4096 or len(exclusion_items) > 256:
-            exclusion_config_valid = False
-            continue
-        for item in exclusion_items:
-            normalized = item.strip().lower()
-            if normalized:
-                if not _WALLET_RE.fullmatch(normalized):
-                    exclusion_config_valid = False
-                else:
-                    exclusion_wallets.add(normalized)
-    if not exclusion_config_valid:
+    try:
+        baseline, excluded = wallet_exclusions(env)
+    except ValueError:
         errors.append("X CAPI wallet exclusion sources must contain valid wallet addresses")
-    exclusion_scope = hashlib.sha256(
-        json.dumps(
-            sorted(exclusion_wallets), separators=(",", ":"), ensure_ascii=True
-        ).encode("ascii")
-    ).hexdigest()
+        baseline = excluded = frozenset()
+    exclusion_scope = _exclusion_digest(baseline)
+    wallet_scope = _exclusion_digest(excluded) if verified_only else ""
 
     audience_scope = ""
     if deployment_id and allowed_origin and pixel_id and policy_epoch > 0:
@@ -482,6 +511,7 @@ def load_config(environ: Optional[Mapping[str, str]] = None) -> Config:
         twclid_min_length=twclid_min_length,
         twclid_max_length=twclid_max_length,
         audience_scope=audience_scope,
+        wallet_exclusion_scope=wallet_scope,
         queue_limit=queue_limit,
         context_limit=context_limit,
         production_chain_ids=tuple(production_chain_ids),
@@ -495,6 +525,7 @@ def config_status(environ: Optional[Mapping[str, str]] = None) -> Dict[str, Any]
     return {
         "mode": cfg.mode,
         "producer_ready": cfg.producer_ready,
+        "verified_wallet_only": bool(cfg.wallet_exclusion_scope),
         "pixel_id_configured": bool(cfg.pixel_id),
         "allowed_origin_configured": bool(cfg.allowed_origin),
         "policy_version": cfg.policy_version,
@@ -689,31 +720,25 @@ def wallet_is_campaign_eligible(wallet_address: Any) -> bool:
         return False
     if wallet == "0x" + ("0" * 40) or _GUEST_WALLET_RE.fullmatch(wallet):
         return False
-    excluded = set()
-    for env_name in (
-        "AXGT_REVENUE_WALLET",
-        "AXONOS_TEST_CREDIT_WALLETS",
-        "AXONOS_WHITELISTED_WALLETS",
-        "AXONOS_GUEST_INVITE_MINTERS",
-        "X_CAPI_EXCLUDED_WALLETS",
-    ):
-        raw = os.getenv(env_name) or ""
-        if len(raw) > 4096:
-            return False
-        candidates = raw.split(",")
-        if len(candidates) > 256:
-            return False
-        for candidate in candidates:
-            normalized = candidate.strip().lower()
-            if normalized:
-                if not _WALLET_RE.fullmatch(normalized):
-                    return False
-                excluded.add(normalized)
+    try:
+        _, excluded = wallet_exclusions()
+    except ValueError:
+        return False
     return wallet not in excluded
 
 
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def valid_wallet_policy(policy) -> bool:
+    return (isinstance(policy, dict)
+            and set(policy) == {"revision", "scope", "history"}
+            and type(policy["revision"]) is int
+            and 0 < policy["revision"] < 2**63
+            and all(isinstance(policy[key], str)
+                    and re.fullmatch(r"[0-9a-f]{64}", policy[key])
+                    for key in ("scope", "history")))
 
 
 def config_guard_current(cfg: Optional[Config] = None) -> bool:
@@ -783,6 +808,8 @@ def config_guard_current(cfg: Optional[Config] = None) -> bool:
             "mode_scope", "policy_version", "audience_scope",
             "context_key_fingerprint",
         }
+        if config.wallet_exclusion_scope:
+            expected_fields.add("wallet_policy")
         if not isinstance(document, dict) or set(document) != expected_fields:
             return False
         canonical = (
@@ -791,8 +818,14 @@ def config_guard_current(cfg: Optional[Config] = None) -> bool:
             ).encode("ascii")
             + b"\n"
         )
-        if raw != canonical or document.get("v") != 1 or document.get("configured") is not True:
+        version = 2 if config.wallet_exclusion_scope else 1
+        if raw != canonical or document.get("v") != version or document.get("configured") is not True:
             return False
+        if version == 2:
+            policy = document.get("wallet_policy")
+            if (not valid_wallet_policy(policy)
+                    or policy["scope"] != config.wallet_exclusion_scope):
+                return False
         if (
             isinstance(document.get("max_policy_epoch"), bool)
             or not isinstance(document.get("max_policy_epoch"), int)

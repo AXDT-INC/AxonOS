@@ -44,7 +44,7 @@ LEASE_SECONDS = 45
 WORKER_STATEMENT_TIMEOUT_MS = 5_000
 WORKER_LOCK_TIMEOUT_MS = 500
 CLEANUP_STATEMENT_TIMEOUT_MS = 750
-EXPECTED_SCHEMA_VERSION = 7
+EXPECTED_SCHEMA_VERSION = 8
 SCHEMA_ATTESTATION_TTL_SECONDS = 30.0
 MIN_ATTEMPT_INTERVAL_SECONDS = 0.25
 LIVE_DELIVERY_BLOCK_REASON = x_capi.LIVE_MODE_UNAVAILABLE_REASON
@@ -85,12 +85,12 @@ _schema_attestation_lock = threading.Lock()
 _schema_attestation_key: Optional[tuple[str, str, str]] = None
 _schema_attestation_until = 0.0
 
-# Canonical, schema-name-independent catalog representation of the reviewed v7
+# Canonical, schema-name-independent catalog representation of the reviewed v8
 # objects.  The digest is intentionally compiled into the worker: trusting a
 # mutable "schema version" row would let an existing trigger, rewrite rule,
 # RLS policy, or weakened constraint survive a grants-only migration.
 _EXPECTED_SCHEMA_CATALOG_SHA256 = (
-    "25c3e0a452a0ce2ce66c71b9f6362cca0c2807ba428e319676200e0012c911ad"
+    "6328e2c69357063bb051e335c4a282c4f68c6d2fa3f257337f7254e8f7fbd2ac"
 )
 _SCHEMA_CATALOG_SQL = r"""
 WITH target AS (
@@ -1054,63 +1054,72 @@ def _config_guard_attestation_document(row) -> Dict[str, Any]:
         )
     ):
         raise ValueError("invalid durable config guard")
+    if len(row) > 7 and row[7]:
+        revision, scope, hashes = row[7:]
+        if (len(hashes) > 4096 or hashes != sorted(set(hashes))
+                or any(not re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes)):
+            raise ValueError("invalid wallet exclusion history")
+        policy = {"revision": revision, "scope": scope,
+                  "history": x_capi._exclusion_digest(hashes)}
+        if not x_capi.valid_wallet_policy(policy):
+            raise ValueError("invalid wallet policy")
+        document.update(v=2, wallet_policy=policy)
     return document
 
 
+def _validated_high_water(document):
+    if not isinstance(document, dict) or document.get("configured") is not True:
+        return None
+    try:
+        expected = _config_guard_attestation_document((
+            document["max_policy_epoch"], document["deployment_id_hash"],
+            document["mode_scope"], document["policy_version"],
+            document["audience_scope"], "0" * 64, document["context_key_fingerprint"],
+        ))
+        if document.get("v") == 2:
+            if not x_capi.valid_wallet_policy(document.get("wallet_policy")):
+                return None
+            expected.update(v=2, wallet_policy=document["wallet_policy"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return expected if document == expected else None
+
+
 def _parse_config_guard_attestation(raw: bytes) -> Optional[Dict[str, Any]]:
-    """Strictly validate a previously published monotonic high-water file."""
+    """Accept canonical legacy files and the verified-wallet extension."""
     if not raw or len(raw) > CONFIG_GUARD_ATTESTATION_MAX_BYTES:
         return None
     try:
         document = json.loads(raw.decode("ascii"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
-    if not isinstance(document, dict) or document.get("v") != 1:
+    if not isinstance(document, dict):
         return None
     if document.get("configured") is False:
-        if set(document) == {"v", "configured"}:
-            expected = _config_guard_attestation_document(None)
-        elif set(document) == {"v", "configured", "high_water"}:
-            high_water = document.get("high_water")
-            if not isinstance(high_water, dict) or high_water.get("configured") is not True:
+        expected = _config_guard_attestation_document(None)
+        if "high_water" in document:
+            prior = _validated_high_water(document["high_water"])
+            if prior is None:
                 return None
-            try:
-                validated = _config_guard_attestation_document((
-                    high_water["max_policy_epoch"],
-                    high_water["deployment_id_hash"], high_water["mode_scope"],
-                    high_water["policy_version"], high_water["audience_scope"],
-                    "0" * 64, high_water["context_key_fingerprint"],
-                ))
-            except (KeyError, TypeError, ValueError):
-                return None
-            if high_water != validated:
-                return None
-            expected = {"configured": False, "high_water": validated, "v": 1}
-        else:
-            return None
-    elif document.get("configured") is True:
-        if set(document) != {
-            "v", "configured", "max_policy_epoch", "deployment_id_hash",
-            "mode_scope", "policy_version", "audience_scope",
-            "context_key_fingerprint",
-        }:
-            return None
-        try:
-            expected = _config_guard_attestation_document((
-                document["max_policy_epoch"], document["deployment_id_hash"],
-                document["mode_scope"], document["policy_version"],
-                document["audience_scope"], "0" * 64,
-                document["context_key_fingerprint"],
-            ))
-        except (KeyError, TypeError, ValueError):
-            return None
+            expected["high_water"] = prior
     else:
-        return None
+        expected = _validated_high_water(document)
+        if expected is None:
+            return None
     canonical = (
         json.dumps(expected, sort_keys=True, separators=(",", ":"),
                    ensure_ascii=True).encode("ascii") + b"\n"
     )
     return expected if raw == canonical else None
+
+
+def _wallet_revision_advances(previous, current) -> bool:
+    """An exclusion update cannot authorize a consent change or rollback."""
+    old = previous.get("wallet_policy")
+    new = current.get("wallet_policy")
+    if old == new:
+        return True
+    return bool(new and (not old or new["revision"] > old["revision"]))
 
 
 def _write_config_guard_attestation(
@@ -1232,19 +1241,20 @@ def _write_config_guard_attestation(
         elif existing_high_water is not None and document.get("configured") is True:
             old_epoch = int(existing_high_water["max_policy_epoch"])
             new_epoch = int(document["max_policy_epoch"])
-            if new_epoch < old_epoch:
+            if (new_epoch < old_epoch
+                    or not _wallet_revision_advances(existing_high_water, document)):
                 return False
             if new_epoch == old_epoch:
-                # A configured exact match is an idempotent no-op.  A
-                # transition marker at this epoch is ambiguous (the DB may
-                # have been restored), so it can only be retired by a newer
-                # policy generation.
-                if document != existing_high_water:
+                if document == existing_high_water:
+                    return existing.get("configured") is True or allow_transition_match
+                # A wallet-only advance may replace a configured attestation.
+                # It cannot retire a pending epoch transition or mask any
+                # other difference in the immutable consent/key fields.
+                if (existing.get("configured") is not True
+                        or any(document[key] != value
+                               for key, value in existing_high_water.items()
+                               if key not in ("wallet_policy", "v"))):
                     return False
-                return bool(
-                    existing.get("configured") is True
-                    or allow_transition_match
-                )
         payload = (
             json.dumps(
                 document, sort_keys=True, separators=(",", ":"),
@@ -1319,7 +1329,8 @@ def _publish_durable_config_guard(conn) -> bool:
             cur.execute(
                 """SELECT max_policy_epoch,deployment_id_hash,mode_scope,
                           policy_version,audience_scope,hash_key_fingerprint,
-                          context_key_fingerprint
+                          context_key_fingerprint, wallet_revision,
+                          wallet_exclusion_scope, excluded_wallet_hashes
                      FROM x_capi_config_guard
                     WHERE singleton=TRUE FOR UPDATE"""
             )
@@ -1346,6 +1357,8 @@ def _config_guard_on_cursor(
     context_key_fingerprint: str,
     now: float,
     allow_advance: bool,
+    wallet_scope: str = "",
+    wallet_hash: Optional[str] = None,
     require_lock: bool = True,
     on_observed=None,
     before_advance=None,
@@ -1370,7 +1383,8 @@ def _config_guard_on_cursor(
         cur.execute(
             """SELECT max_policy_epoch,deployment_id_hash,mode_scope,
                       policy_version,audience_scope,hash_key_fingerprint,
-                      context_key_fingerprint
+                      context_key_fingerprint, wallet_revision,
+                      wallet_exclusion_scope, excluded_wallet_hashes
                  FROM x_capi_config_guard WHERE singleton=TRUE"""
         )
         observed = cur.fetchone()
@@ -1382,6 +1396,7 @@ def _config_guard_on_cursor(
             if requested[0] <= durable[0]:
                 return (
                     requested == durable
+                    and wallet_scope == (observed[8] or "")
                     and hmac.compare_digest(
                         hash_key_fingerprint, str(observed[5])
                     )
@@ -1394,7 +1409,8 @@ def _config_guard_on_cursor(
     cur.execute(
         """SELECT max_policy_epoch,deployment_id_hash,mode_scope,
                   policy_version,audience_scope,hash_key_fingerprint,
-                  context_key_fingerprint
+                  context_key_fingerprint, wallet_revision,
+                  wallet_exclusion_scope, excluded_wallet_hashes
              FROM x_capi_config_guard WHERE singleton=TRUE FOR UPDATE"""
     )
     row = cur.fetchone()
@@ -1414,6 +1430,12 @@ def _config_guard_on_cursor(
             (*requested, hash_key_fingerprint, context_key_fingerprint, now),
         )
         return True
+    if row[7] and not wallet_scope:
+        return False  # Never silently revert to pre-verification collection.
+    if not allow_advance and wallet_scope != (row[8] or ""):
+        return False
+    if wallet_hash and wallet_hash in row[9]:
+        return False
     durable = (int(row[0]), str(row[1]), str(row[2]), str(row[3]), str(row[4]))
     durable_hash_fingerprint = str(row[5])
     durable_context_fingerprint = str(row[6])
@@ -1459,6 +1481,52 @@ def _config_guard_on_cursor(
     return cur.rowcount == 1
 
 
+def _apply_wallet_policy(cur, cfg, now: float) -> bool:
+    """Called only at startup under the dispatch and database guard locks.
+
+    The operational list may shrink. The local suppression history only
+    grows, so removing access cannot release an old conversion or silently
+    resume tracking. Do not publish hashes of individual wallets to the gate.
+    """
+    scope = getattr(cfg, "wallet_exclusion_scope", "")
+    if not scope:
+        return True
+    _, excluded = x_capi.wallet_exclusions()
+    if x_capi._exclusion_digest(excluded) != scope:
+        return False
+    current = {x_capi.keyed_internal_hash("wallet", w) for w in excluded}
+    if None in current:
+        return False
+    cur.execute("""SELECT wallet_revision, wallet_exclusion_scope,
+                          excluded_wallet_hashes
+                     FROM x_capi_config_guard WHERE singleton FOR UPDATE""")
+    revision, old_scope, prior = cur.fetchone()
+    if old_scope == scope:
+        return current.issubset(prior)
+    hashes = sorted(current.union(prior))
+    if len(hashes) > 4096:
+        return False
+    cur.execute("""UPDATE x_capi_config_guard
+                      SET wallet_revision=%s, wallet_exclusion_scope=%s,
+                          excluded_wallet_hashes=%s, updated_at=%s
+                    WHERE singleton""", (revision + 1, scope, hashes, now))
+    # This transaction also invalidates previously claimed lease tokens.
+    # Leave accepted rows and dedup keys intact, and charge capacity once.
+    cur.execute("""UPDATE x_capi_outbox o
+                      SET status='cancelled', twclid=NULL, lease_owner=NULL,
+                          lease_token=NULL, lease_expires_at=NULL, updated_at=%s,
+                          last_error_code='wallet_excluded'
+                     FROM x_capi_attribution_contexts c
+                    WHERE c.id=o.context_id
+                      AND o.status IN ('dry_run','pending','retrying','leased')
+                      AND (o.milestone <> ALL(%s) OR c.wallet_hash IS NULL
+                           OR c.wallet_bound_at IS NULL
+                           OR c.wallet_hash::text = ANY(%s::text[]))""",
+                (now, list(x_capi.MILESTONES), hashes))
+    _decrement_outbox_capacity_on_cursor(cur, cur.rowcount, now)
+    return True
+
+
 def enforce_config_guard(
     conn, cfg: x_capi.Config, now: Optional[float] = None
 ) -> bool:
@@ -1480,6 +1548,7 @@ def enforce_config_guard(
                 mode_scope=cfg.mode,
                 policy_version=cfg.policy_version,
                 audience_scope=cfg.audience_scope,
+                wallet_scope=getattr(cfg, "wallet_exclusion_scope", ""),
                 hash_key_fingerprint=hash_key_fingerprint,
                 context_key_fingerprint=context_key_fingerprint,
                 now=float(time.time() if now is None else now),
@@ -1490,6 +1559,8 @@ def enforce_config_guard(
                 ),
                 before_advance=lambda: _write_config_guard_attestation(None),
             )
+            if accepted:
+                accepted = _apply_wallet_policy(cur, cfg, time.time() if now is None else now)
         if not accepted:
             conn.rollback()
             return False
@@ -1530,6 +1601,7 @@ def verify_config_guard(
                 mode_scope=cfg.mode,
                 policy_version=cfg.policy_version,
                 audience_scope=cfg.audience_scope,
+                wallet_scope=getattr(cfg, "wallet_exclusion_scope", ""),
                 hash_key_fingerprint=hash_key_fingerprint,
                 context_key_fingerprint=context_key_fingerprint,
                 now=float(time.time() if now is None else now),
@@ -1592,6 +1664,7 @@ def _recover_privacy_quarantine_generation(
                 mode_scope=cfg.mode,
                 policy_version=cfg.policy_version,
                 audience_scope=cfg.audience_scope,
+                wallet_scope=getattr(cfg, "wallet_exclusion_scope", ""),
                 hash_key_fingerprint=hash_key_fingerprint,
                 context_key_fingerprint=context_key_fingerprint,
                 now=timestamp,
@@ -1600,7 +1673,7 @@ def _recover_privacy_quarantine_generation(
                 on_observed=observe_prior,
                 before_advance=lambda: _write_config_guard_attestation(None),
             )
-            if not accepted:
+            if not accepted or not _apply_wallet_policy(cur, cfg, timestamp):
                 conn.rollback()
                 return False
             _quarantine_all_on_cursor(
@@ -2253,9 +2326,11 @@ def _ingest_event(
                 mode_scope=cfg.mode,
                 policy_version=cfg.policy_version,
                 audience_scope=cfg.audience_scope,
+                wallet_scope=getattr(cfg, "wallet_exclusion_scope", ""),
                 hash_key_fingerprint=hash_key_fingerprint,
                 context_key_fingerprint=context_key_fingerprint,
                 now=now,
+                wallet_hash=wallet_hash,
                 # Only the startup/readiness guard is allowed to advance the
                 # durable generation after publishing its fail-closed marker.
                 # Ingest must match the already-attested generation exactly.
@@ -4547,8 +4622,10 @@ def begin_dispatch(
     expected_audience = str(
         job["consent_audience_scope"] if audience_scope is None else audience_scope
     )
+    config = x_capi.load_config()
+    wallet_scope = getattr(config, "wallet_exclusion_scope", "")
     expected_deployment = str(
-        _deployment_id_hash(x_capi.load_config())
+        _deployment_id_hash(config)
         if deployment_id_hash is None else deployment_id_hash
     )
     hash_key_fingerprint = _hash_key_fingerprint()
@@ -4564,6 +4641,7 @@ def begin_dispatch(
             mode_scope="live",
             policy_version=policy_version,
             audience_scope=expected_audience,
+            wallet_scope=wallet_scope,
             hash_key_fingerprint=hash_key_fingerprint,
             context_key_fingerprint=context_key_fingerprint,
             now=now,
@@ -4613,9 +4691,13 @@ def begin_dispatch(
             """SELECT o.conversion_timestamp_ms, o.attribution_expires_at,
                       c.consent_state, c.mode_scope, c.policy_version,
                       c.policy_epoch, c.audience_scope,
-                      c.lifecycle_expires_at, c.twclid, c.expires_at
+                      c.lifecycle_expires_at, c.twclid, c.expires_at,
+                      o.milestone, c.wallet_hash IS NOT NULL
+                        AND c.wallet_bound_at IS NOT NULL
+                        AND c.wallet_hash::text <> ALL(g.excluded_wallet_hashes)
                  FROM x_capi_outbox o
                JOIN x_capi_attribution_contexts c ON c.id=o.context_id
+               JOIN x_capi_config_guard g ON g.singleton
                JOIN x_capi_capacity cap ON cap.singleton=TRUE
                 AND cap.revocation_saturated=FALSE
                 AND cap.revocation_saturated_until=0
@@ -4647,8 +4729,13 @@ def begin_dispatch(
     (
         _event_ms, attribution_expires_at, consent_state, context_mode,
         context_policy, context_epoch, context_audience, lifecycle_expires_at,
-        context_twclid, context_expires_at,
+        context_twclid, context_expires_at, milestone, wallet_allowed,
     ) = row
+    if wallet_scope and (not config.producer_ready or wallet_allowed is not True
+                         or milestone not in x_capi.MILESTONES
+                         or milestone != job["milestone"]
+                         or config.event_ids.get(milestone) != job["event_id"]):
+        return "wallet_excluded"
     if (
         consent_state != "granted"
         or context_mode != "live"
@@ -5312,11 +5399,8 @@ def activate_worker_startup(
                 return privacy_fence.consume(conn, time.time()) == "clear"
         if privacy_state != "clear":
             return False
-        if not enforce_config_guard(conn, cfg):
-            return False
-        deadline = time.monotonic() + 5.0
         with privacy_fence.exclusive_boundary() as acquired:
-            if not acquired:
+            if not acquired or not enforce_config_guard(conn, cfg):
                 return False
             # Persist this generation as DIRTY before it can dispatch. A prior
             # DIRTY lifecycle is diagnostic, not authority to discard stable
