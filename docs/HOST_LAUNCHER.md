@@ -67,6 +67,29 @@ Set on host:
   - `AXGT_SESSION_LAUNCHER_BIND_HOST=127.0.0.1`
   - `AXGT_SESSION_LAUNCHER_BIND_PORT=8090`
 
+### Desktop home preparation
+
+Regular desktop and SSH launches use the wallet's persistent home when storage
+is enabled. The credit source and whitelist do not select the desktop setup.
+Guest sessions use temporary storage.
+
+Before XFCE starts, `startup.sh` runs `scripts/prepare_session_config.py`.
+It repairs known root-owned configuration directories even if the home itself
+already belongs to the desktop user. It drops privileges before creating new
+paths and writing the template and wallpaper. It leaves the user's panel layout,
+launcher entries and protected SSH directory in place. Dormant homes are
+repaired on their next desktop launch.
+
+The launcher selects the local image pinned by `AXGT_HOST_SESSION_CONTAINER_IMAGE`.
+When applying a desktop-only patch, include both `/startup.sh` (mode 0755) and
+`/usr/local/bin/prepare_session_config.py` (mode 0644) in the session image.
+Keep the tagged image available on each launcher host. Verify the pin with
+`bash scripts/test_desktop_panel.sh` from the repository root before switching
+the drained launcher. The test uses Docker Compose, temporary homes and a
+virtual X display without a GPU or external network.
+
+### Coordinating launcher upgrades
+
 When deploying the durable desktop heartbeat, rebuild the session image and
 drain/recreate every already-running session container before enabling the
 gate's stale-runtime cleanup. Rebuilding an image does not update existing

@@ -138,16 +138,11 @@ fi
 # A loop-ext4 volume formatted without root_owner comes up root:root, and Docker
 # skips its image-skeleton copy-up because the fresh fs already holds lost+found;
 # the session user then cannot write $HOME, so xfce4-session and jupyterlab
-# crash-loop and the desktop streams a black screen. Ownership of the home root
-# is fixed non-recursively (user files inside are already correct on healthy
-# volumes), .config is fixed recursively only when it was created root-owned by
-# an earlier launch, and missing shell dotfiles are restored from /etc/skel.
+# crash-loop and the desktop streams a black screen. Repair .config separately:
+# its parents can belong to root even on a correctly owned home.
 if [ -d /home/aXonian ] && [ "$(stat -c %u /home/aXonian)" != "1000" ]; then
     echo "startup: home volume root owned by $(stat -c %u:%g /home/aXonian); repairing ownership"
-    chown 1000:1000 /home/aXonian
-    if [ -d /home/aXonian/.config ] && [ "$(stat -c %u /home/aXonian/.config)" = "0" ]; then
-        chown -R 1000:1000 /home/aXonian/.config
-    fi
+    chown 1000:1000 /home/aXonian || exit 1
 fi
 # Concurrent sessions of one wallet share the home volume. Keep the desktop's
 # volatile per-container state (ICE authority, the fallback Firefox profile)
@@ -183,17 +178,13 @@ done
 rm -f /home/aXonian/.local/share/jupyter/runtime/jpserver-*.json \
       /home/aXonian/.local/share/jupyter/runtime/jpserver-*-open.html 2>/dev/null || true
 
-# Persist the selected environment template so the desktop session can align its
-# hero app with the user's choice. XFCE is started by supervisord with a fixed
-# environment= subset and does NOT inherit Docker ENV (see supervisord.conf), so
-# the autostart launcher reads this file instead of AXONOS_SELECTED_TEMPLATE.
-mkdir -p /home/aXonian/.config/axonos
-if [ -n "${AXONOS_SELECTED_TEMPLATE:-}" ]; then
-    printf '%s\n' "${AXONOS_SELECTED_TEMPLATE}" > /home/aXonian/.config/axonos/selected_template
-else
-    rm -f /home/aXonian/.config/axonos/selected_template 2>/dev/null || true
+# Seed the selected template and NVIDIA wallpaper before XFCE starts. Creating
+# intermediate directories as root prevents xfce4-panel from saving launchers.
+wallpaper_seed=
+if [ "${AXGT_DESKTOP_ENABLED:-true}" != false ]; then
+    wallpaper_seed=/etc/axonos/xfce4/xfce4-desktop.xml
 fi
-chown -R aXonian:aXonian /home/aXonian/.config/axonos
+/usr/bin/python3 -IS /usr/local/bin/prepare_session_config.py "$wallpaper_seed" || exit 1
 
 # Direct-SSH session setup (AXGT_SSH_ENABLED=true): the landing-page SSH toggle
 # launches a headless session (no X desktop / WebRTC) reachable only via sshd.
@@ -302,18 +293,7 @@ SSHD
     usermod -p '*' aXonian 2>/dev/null || true
 fi
 
-# Seed the actual NVIDIA virtual output before xfdesktop starts. A mounted home
-# masks the image default; without this prepaint config XFCE briefly renders its
-# stock wallpaper before the later theme pass corrects monitorDVI-D-0.
 rm -f /tmp/axonos-desktop-ready
-if [ "${AXGT_DESKTOP_ENABLED:-true}" != "false" ] && \
-   [ -f /etc/axonos/xfce4/xfce4-desktop.xml ]; then
-    install -d -m 755 -o aXonian -g aXonian \
-        /home/aXonian/.config/xfce4/xfconf/xfce-perchannel-xml
-    install -m 644 -o aXonian -g aXonian \
-        /etc/axonos/xfce4/xfce4-desktop.xml \
-        /home/aXonian/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
-fi
 
 # Start supervisord
 /usr/bin/supervisord -c /etc/supervisor/conf.d/supervisord.conf &

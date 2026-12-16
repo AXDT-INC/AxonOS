@@ -107,7 +107,8 @@ services:
       # Session desktops must run the WebRTC capture agent; base gate stack disables it (see startup.sh).
       WEBRTC_ENABLED: ${WEBRTC_ENABLED:-false}
       WEBRTC_AGENT_ENABLED: "true"
-      AXGT_HOST_SESSION_CONTAINER_IMAGE: sha256:d24b9958ff6dd886efaa4e655f8ac5ed1a7ba87ae7fd39e0ed2c415ea82c2d84
+      # Desktop image with the per-home XFCE directory repair, independent of the gate.
+      AXGT_HOST_SESSION_CONTAINER_IMAGE: sha256:0c0239d634c05a7f9df760d6a46e070f6aff2730c6c1964c56ac397c4f736c53
       # Used only when the explicit isolation escape hatch is disabled.
       AXGT_HOST_SESSION_CONTAINER_NETWORK: ${AXGT_HOST_SESSION_CONTAINER_NETWORK:-axonos_stack}
       AXGT_HOST_SESSION_NETWORK_ISOLATION: ${AXGT_HOST_SESSION_NETWORK_ISOLATION:-true}

@@ -687,6 +687,7 @@ RUN mkdir -p /home/$USER/.config/xfce4/xfconf/xfce-perchannel-xml && \
     chown -R $USER:$USER /home/$USER/.config
 
 # Startup and Supervisor
+COPY scripts/prepare_session_config.py /usr/local/bin/prepare_session_config.py
 COPY startup.sh /startup.sh
 RUN chmod +x /startup.sh
 COPY supervisord.conf /etc/supervisor/conf.d/supervisord.conf
