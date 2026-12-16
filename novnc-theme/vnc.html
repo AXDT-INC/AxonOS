@@ -1580,6 +1580,19 @@ Copyright (C) 2019 The noVNC Authors
                                     <div role="status" aria-live="polite" aria-atomic="true">
                                         <strong id="axonos_wizard_available" style="font-size:1.55rem;color:#77ebce"></strong>
                                         <p id="axonos_wizard_credit_note" style="margin:8px 0 0;color:#c7cce0;line-height:1.5"></p>
+                                        <div id="axonos_wizard_runtime_details" hidden>
+                                            <div class="axonos-deposit-calc-rows">
+                                                <div class="axonos-deposit-calc-row" style="flex-wrap:wrap;gap:6px">
+                                                    <span>Estimated runtime</span>
+                                                    <span id="axonos_wizard_runtime" class="axonos-deposit-calc-row__val"></span>
+                                                </div>
+                                                <div class="axonos-deposit-calc-row" style="flex-wrap:wrap;gap:6px">
+                                                    <span id="axonos_wizard_rate_label">Compute rate</span>
+                                                    <span id="axonos_wizard_compute_rate" class="axonos-deposit-calc-row__val"></span>
+                                                </div>
+                                            </div>
+                                            <p id="axonos_wizard_storage_note" style="margin:14px 0 0;font-size:.85rem;line-height:1.55;color:#b4bad1" hidden></p>
+                                        </div>
                                     </div>
                                     <button type="button" id="axonos_wizard_topup_toggle" hidden
                                         class="axonos-deposit-quick-btn" style="margin-top:14px;padding:10px 16px"
@@ -1767,7 +1780,7 @@ Copyright (C) 2019 The noVNC Authors
 
                             <div class="axonos-rail-footer">
                                 <div class="axonos-rail-footer__row">
-                                    <span>Burn rate</span>
+                                    <span>Compute rate</span>
                                     <span class="axonos-rail-footer__val" id="axonos_wizard_rail_rate">1 <span
                                             class="axonos-rail-footer__val-sub">cr/min</span></span>
                                 </div>
@@ -14391,6 +14404,7 @@ Copyright (C) 2019 The noVNC Authors
             const data = review.data;
             const available = document.getElementById('axonos_wizard_available');
             const note = document.getElementById('axonos_wizard_credit_note');
+            const details = document.getElementById('axonos_wizard_runtime_details');
             const toggle = document.getElementById('axonos_wizard_topup_toggle');
             const form = document.getElementById('axonos_wizard_payment');
             const primary = document.getElementById('axonos_wizard_primary_btn');
@@ -14398,7 +14412,7 @@ Copyright (C) 2019 The noVNC Authors
             const rail = document.getElementById('axonos_wizard_rail_balance');
             const test = document.getElementById('axonos_wizard_test_credit_panel');
             test.hidden = !data || !window.axonosTestCreditEligible;
-            form.hidden = toggle.hidden = true;
+            form.hidden = toggle.hidden = details.hidden = true;
             primary.disabled = review.action === 'checking' && !data;
             primary.style.opacity = primary.disabled ? '0.55' : '';
             if (!data) {
@@ -14423,11 +14437,29 @@ Copyright (C) 2019 The noVNC Authors
             toggle.setAttribute('aria-expanded', String(review.topUpOnly));
             if (funded && !review.topUpOnly) {
                 review.action = 'launch';
-                const minutes = Math.floor(credits / (rate + running));
-                const estimate = minutes ? 'About ' + minutes + ' min' : 'Less than a minute';
-                note.textContent = 'No payment needed. ' + estimate + ' of compute' +
-                    (running ? ' across all sessions' : '') +
-                    (data.storage_billing_exempt || !axonosConfig.persistent_storage_enabled ? '.' : ' before storage charges.');
+                note.textContent = 'You can launch with your existing credits. No top-up needed.';
+                const totalRate = rate + running;
+                const minutes = Math.floor(credits / totalRate);
+                document.getElementById('axonos_wizard_runtime').textContent = minutes < 1
+                    ? 'Less than a minute' : 'About ' + minutes + (minutes === 1 ? ' minute' : ' minutes');
+                document.getElementById('axonos_wizard_rate_label').textContent = running
+                    ? 'Compute rate for all sessions' : 'Compute rate';
+                document.getElementById('axonos_wizard_compute_rate').textContent =
+                    totalRate + (totalRate === 1 ? ' credit' : ' credits') + ' per minute';
+
+                const storage = document.getElementById('axonos_wizard_storage_note');
+                const storageRate = axonosConfig.persistent_storage_gb_hour_cost_minutes;
+                storage.hidden = !axonosConfig.persistent_storage_enabled;
+                if (data.storage_billing_exempt) {
+                    storage.textContent = 'This wallet is exempt from storage charges.';
+                } else if (storageRate === 0) {
+                    storage.textContent = 'Storage is free at the current rate.';
+                } else {
+                    storage.textContent = 'This estimate excludes storage. Each GB you use costs ' +
+                        storageRate + (storageRate === 1 ? ' credit' : ' credits') +
+                        ' per hour from the same balance, even between sessions. Unused space is free.';
+                }
+                details.hidden = false;
                 label.textContent = ssh ? 'Launch Direct SSH Session' : 'Launch GPU Desktop';
                 return;
             }

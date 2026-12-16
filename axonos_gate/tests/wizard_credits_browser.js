@@ -14,7 +14,8 @@ const axonosConfig = {
     usdc_contract_address: wallet, axgt_contract_address: wallet, axgt_revenue_wallet: wallet,
     eth_deposits_enabled: true, usdc_deposits_enabled: true, axgt_direct_deposits_enabled: true,
     card_payments_enabled: true, card_min_amount_usd: 1, card_max_amount_usd: 100,
-    card_credits_per_usd: 60, gpu_weighted_billing_enabled: true, persistent_storage_enabled: true
+    card_credits_per_usd: 60, gpu_weighted_billing_enabled: true, persistent_storage_enabled: true,
+    persistent_storage_gb_hour_cost_minutes: 0.05
 };
 const noop = () => {};
 const UI = { renderAxonosTemplates: noop, showStatus: noop, axonosSshKeyLooksValid: () => true };
@@ -57,6 +58,17 @@ async function checkWizard() {
     await tick();
     assert(label() === 'Launch GPU Desktop' && field('available').textContent === '10 credits', 'grant');
     assert(!visible(field('pay_amount')) && !quotes.length && visible(field('topup_toggle')), 'funded view');
+    assert(visible(field('runtime_details')) && field('credit_note').textContent.includes('No top-up needed'), 'funded launch');
+    assert(field('runtime').textContent === 'About 10 minutes', 'first launch estimate');
+    response = balance(3.09, { minimum_storage_gb: 100 });
+    axonosGoToWizardStep(3);
+    await tick();
+    assert(field('runtime').textContent === 'About 3 minutes' &&
+        field('compute_rate').textContent === '1 credit per minute', 'returning wallet');
+    const storage = field('storage_note');
+    assert(visible(storage) && storage.textContent.includes('excludes storage') &&
+        storage.textContent.includes('0.05 credits per hour') && storage.textContent.includes('between sessions') &&
+        storage.textContent.includes('Unused space is free'), 'used storage billed separately from runtime estimate');
     amount('');
     click();
     click();
@@ -66,11 +78,14 @@ async function checkWizard() {
     response = balance(6.25, { compute_billing_rate: 2, active_session_count: 1 });
     axonosGoToWizardStep(3);
     await tick();
-    assert(label().includes('SSH') && field('credit_note').textContent.includes('2 min'), 'combined rate');
+    assert(label().includes('SSH') && field('runtime').textContent === 'About 2 minutes' &&
+        field('compute_rate').textContent === '3 credits per minute' &&
+        field('rate_label').textContent.includes('all sessions'), 'combined rate');
     response = { ok: false, unavailable: true };
     click();
     await tick();
     assert(!loading && label() === 'Retry balance check' && !visible(field('payment')), 'failed launch');
+    assert(!visible(field('runtime_details')), 'failed check retained an estimate');
     response = { ok: false, status: 401 };
     click();
     await tick();
@@ -100,6 +115,7 @@ async function checkWizard() {
     assert(!payments.length && claims.length === 1 && !visible(field('payment')), 'balance rose');
     field('topup_toggle').click();
     assert(visible(field('payment')) && label().includes('Top up'), 'voluntary purchase');
+    assert(!visible(field('runtime_details')), 'top-up retained a launch estimate');
     token('eth');
     assert(field('pay_amount').value === '', 'USDC carried into ETH');
     token('usdc');
@@ -123,10 +139,26 @@ async function checkWizard() {
     click();
     await tick();
     assert(!visible(field('payment')) && payments.length === 1, 'exact minimum');
+    assert(field('runtime').textContent === 'About 1 minute', 'singular minute');
+    axonosConfig.persistent_storage_gb_hour_cost_minutes = 0;
+    axonosGoToWizardStep(3);
+    await tick();
+    assert(visible(storage) && storage.textContent.includes('free at the current rate'), 'free storage');
+    axonosConfig.persistent_storage_gb_hour_cost_minutes = 0.12;
+    axonosGoToWizardStep(3);
+    await tick();
+    assert(storage.textContent.includes('0.12 credits'), 'configured storage price');
+    axonosConfig.persistent_storage_enabled = false;
+    axonosGoToWizardStep(3);
+    await tick();
+    assert(!visible(storage), 'temporary session showed a storage charge');
+    axonosConfig.persistent_storage_enabled = true;
     response = balance(0.25, { gpu_billing_enabled: false, storage_billing_exempt: true });
     axonosGoToWizardStep(3);
     await tick();
     assert(!visible(field('payment')) && !field('credit_note').textContent.includes('storage'), 'flat billing');
+    assert(field('runtime').textContent === 'Less than a minute' && visible(storage) &&
+        storage.textContent.includes('exempt') && !storage.textContent.includes('0.12'), 'storage exemption');
     window.axonosPausedResume = { sessionId: 77 };
     click();
     await tick();
