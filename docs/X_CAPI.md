@@ -507,6 +507,9 @@ wallet switch must never give an earlier anonymous action an identity.
 
 ### Subsequent changes
 
+On the deployed Vault host, use the [wallet update command and site
+overlays](WALLET_DEPLOYMENT.md). Its default mode only checks the plan.
+
 Keep the baseline fixed. Change the operational list and apply it consistently
 to the worker, gate and launcher. Saving a file alone does not update running
 processes. Both operational lists suppress conversions even when only one
