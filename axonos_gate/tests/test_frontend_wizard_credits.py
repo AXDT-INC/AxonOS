@@ -14,7 +14,8 @@ def fixture():
         pos = source.index(start)
         return source[pos:source.index(end, pos)]
 
-    wizard = between('<!-- Launch Wizard View -->', '<!-- Footer banner')
+    wizard = between('<template id="axonos_retention_template"', '<!-- Footer banner')
+    dashboard = between('<div class="axonos-dashboard-stats-grid">', '<div class="axonos-dashboard-section-label">YOUR SESSIONS')
     styles = (ROOT / 'novnc-theme/axonos-theme.css').read_text(encoding='utf-8')
     handlers = '\n'.join([
         between('function axonosPaymentIdentityIsCurrent(', 'function axonosSetIntelligenceAccess('),
@@ -37,8 +38,9 @@ def fixture():
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
         <style>{styles}</style><body style="background:#080910">
         <output id="result">pending</output>{wizard}
+        <div id="axonos_dashboard_container">{dashboard}</div>
         <div hidden>{controls}<span id="axonos_topbar_credits_val"></span><input type="checkbox" id="axonos_ssh_toggle">
-        <button id="axonos_dashboard_topup_btn"></button></div>
+        </div>
         <script>{handlers}</script><script>{checks}</script></body>"""
 
 

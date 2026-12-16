@@ -275,7 +275,8 @@ async function run() {
         assert.equal(b.window.axonosStorageIsExempt(), false);
         assert.match(desc.textContent, /0.05 credits per used GB/);
         assert.doesNotMatch(hint.textContent, /exempt/);
-        assert.match(hint.textContent, /24 hours/);
+        assert.match(hint.textContent, /below −1,440 credits/);
+        assert.match(b.context.axonosStorageDuration(24), /1 day \(24 hours\)/);
     }
     // Initial/switch-wallet dashboard setup runs synchronously inside wallet
     // verification. An exception here would be caught as failed authentication

@@ -749,9 +749,13 @@ Loop-backed ext4 volumes mounted over the session home. Read by [`axonos_gate/se
 | `AXGT_PERSISTENT_STORAGE_VOLUME_PREFIX` | `axgt-user-storage-` | Docker volume name prefix (sanitized to `[A-Za-z0-9_-]`). |
 | `AXGT_PERSISTENT_STORAGE_GB_HOUR_COST_MINUTES` | `0.05` | Credit-minutes charged per GB-hour of retained storage. |
 | `AXGT_PERSISTENT_STORAGE_CLEANUP_INTERVAL_SECONDS` | `3600` | Billing/prune sweep period inside the launcher (minimum 60 s). |
-| `AXGT_PERSISTENT_STORAGE_MIN_BALANCE_LIMIT_MINUTES` | `-1440.0` | Balance floor (negative = permitted overdraft in minutes) below which a wallet's volume is pruned. |
+| `AXGT_PERSISTENT_STORAGE_MIN_BALANCE_LIMIT_MINUTES` | `-1440.0` | Negative credit threshold. With automatic pruning enabled, a non-exempt home is eligible for deletion only below this balance and after all wallet sessions end. |
 
 Requested capacity is 10–500 GB (default 100) and volumes are growth-only. Demo/guest sessions and launches flagged `ephemeral_storage` receive no persistent volume.
+
+Apply the same negative limit and GB-hour rate to both the gate and the launcher. The launcher enforces the threshold. The gate publishes it as `persistent_storage_min_balance_limit_minutes` in `GET /api/config`. Editing the environment file or restarting an existing container leaves its original environment in place. When changing these values, follow the [coordinated rollout](PRODUCTION_DEPLOYMENT.md#resuming-storage-billing-without-deletion) and preserve live patches in both services.
+
+The dashboard and launch wizard read the policy on page load, when the tab becomes visible and every minute while either view is visible. The example uses an editable amount of **used** storage. At 10 GB and 0.05 credits per GB-hour, a balance starting at zero reaches −1,440 credits in 2,880 hours (120 days). The same debt equals 24 hours of compute at one credit per minute. The estimate assumes constant storage usage and no other balance changes. Cleanup timing depends on the launcher’s checks.
 
 ---
 

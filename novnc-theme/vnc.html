@@ -1271,6 +1271,8 @@ Copyright (C) 2019 The noVNC Authors
                     </div>
                 </div>
 
+                <aside id="axonos_dashboard_retention" aria-label="File retention" hidden
+                    style="margin:-12px 0 28px"></aside>
                 <div class="axonos-dashboard-section-label">YOUR SESSIONS</div>
                 <div id="axonos_dashboard_sessions_list" class="axonos-session-cards-grid">
                     <!-- Session cards populated by script -->
@@ -1311,6 +1313,25 @@ Copyright (C) 2019 The noVNC Authors
                     <!-- Populated programmatically in ui.js -->
                 </div>
             </div>
+
+            <template id="axonos_retention_template">
+                <div style="border:1px solid #ffffff20;border-radius:14px;padding:16px 18px;background:#ffffff04;color:#c7cce0;font-size:.85rem;line-height:1.55">
+                    <strong data-title style="color:#f1f2f8">File retention</strong>
+                    <p data-cost style="margin:5px 0"></p>
+                    <p data-warning style="margin:5px 0"></p>
+                    <details data-calculator style="margin-top:9px">
+                        <summary style="color:#bdb5ff;cursor:pointer">Estimate time to the debt limit</summary>
+                        <label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0 6px">
+                            Example storage used
+                            <input type="number" inputmode="decimal" min="0" max="500" step="any" value="10"
+                                style="width:88px;padding:6px 8px;border:1px solid #767099;border-radius:7px;background:#0b0b14;color:#f1f2f8">
+                            GB
+                        </label>
+                        <div data-estimate role="status" aria-live="polite"></div>
+                        <p data-equivalent style="margin:7px 0 0;color:#aeb4cb"></p>
+                    </details>
+                </div>
+            </template>
 
             <!-- Launch Wizard View -->
             <div id="axonos_wizard_container" class="axonos-wizard-container axonos-view-wizard" style="display: none;">
@@ -1598,6 +1619,8 @@ Copyright (C) 2019 The noVNC Authors
                                         class="axonos-deposit-quick-btn" style="margin-top:14px;padding:10px 16px"
                                         aria-controls="axonos_wizard_payment" aria-expanded="false">Top up credits</button>
                                 </div>
+                                <aside id="axonos_wizard_retention" aria-label="File retention" hidden
+                                    style="margin-bottom:18px"></aside>
                                 <div id="axonos_wizard_payment" hidden>
                                 <!-- Payment method selector -->
                                 <p id="axonos_account_buy" hidden>
@@ -3026,7 +3049,7 @@ Copyright (C) 2019 The noVNC Authors
 
 <script>
     // Must be declared before DOMContentLoaded handlers (axonosUpdateProfileBurnHint reads it).
-    window.axonosConfig = { card_payments_enabled: false, card_min_amount_usd: null, card_max_amount_usd: null, card_credits_per_usd: null, axgt_contract_address: '', axgt_revenue_wallet: '', axgt_chain_id: null, axgt_min_deposit: '100', eth_deposits_enabled: true, eth_min_deposit: '0.0005', axgt_token_decimals: 18, credit_per_100_axgt: 60, eth_credit_per_eth: 120000, min_axgt_minutes: 60, min_eth_minutes: 60, axgt_direct_deposits_enabled: false, usdc_deposits_enabled: true, usdc_contract_address: '', usdc_chain_id: 8453, usdc_min_deposit: '1', usdc_credit_per_usdc: 60, min_usdc_minutes: 60, axgt_bonus_percent: 25, dynamic_pricing_enabled: false, usd_per_hour: 1, axgt_discount_tiers: [], gpu_profiles: { small: 1, medium: 2, large: 4, max: 8 }, gpu_weighted_billing_enabled: false, persistent_storage_enabled: true, persistent_storage_gb_hour_cost_minutes: 0.05, persistent_storage_min_balance_limit_minutes: -1440.0, session_launcher_timeout_seconds: 90, session_launch_verify_attempts: 5, session_launch_verify_interval_seconds: 2, session_claim_timeout_seconds: null, session_claim_timeout_ms: null };
+    window.axonosConfig = { card_payments_enabled: false, card_min_amount_usd: null, card_max_amount_usd: null, card_credits_per_usd: null, axgt_contract_address: '', axgt_revenue_wallet: '', axgt_chain_id: null, axgt_min_deposit: '100', eth_deposits_enabled: true, eth_min_deposit: '0.0005', axgt_token_decimals: 18, credit_per_100_axgt: 60, eth_credit_per_eth: 120000, min_axgt_minutes: 60, min_eth_minutes: 60, axgt_direct_deposits_enabled: false, usdc_deposits_enabled: true, usdc_contract_address: '', usdc_chain_id: 8453, usdc_min_deposit: '1', usdc_credit_per_usdc: 60, min_usdc_minutes: 60, axgt_bonus_percent: 25, dynamic_pricing_enabled: false, usd_per_hour: 1, axgt_discount_tiers: [], gpu_profiles: { small: 1, medium: 2, large: 4, max: 8 }, gpu_weighted_billing_enabled: false, persistent_storage_enabled: true, persistent_storage_gb_hour_cost_minutes: null, persistent_storage_min_balance_limit_minutes: null, session_launcher_timeout_seconds: 90, session_launch_verify_attempts: 5, session_launch_verify_interval_seconds: 2, session_claim_timeout_seconds: null, session_claim_timeout_ms: null };
     var axonosConfig = window.axonosConfig;
     let axonosLastDiscountQuote = null;
     let axonosLastDiscountMinQuote = null;
@@ -7512,8 +7535,11 @@ Copyright (C) 2019 The noVNC Authors
 
         (function loadAxonOSConfig() {
             var cfgUrl = new URL('/api/config', window.location.origin).toString();
-            fetch(cfgUrl, { method: 'GET' })
-                .then(function (r) { return r.json(); })
+            fetch(cfgUrl, { method: 'GET', cache: 'no-store' })
+                .then(function (r) {
+                    if (!r.ok) throw new Error('Configuration unavailable');
+                    return r.json();
+                })
                 .then(function (cfg) {
                     if (cfg && cfg.account_sign_in && !window.axonosGuestEntryPendingOrActive()) {
                         const entry = document.getElementById('axonos_account_entry');
@@ -7623,16 +7649,7 @@ Copyright (C) 2019 The noVNC Authors
                         demoCodeButton.style.display = axonosConfig.guest_mode_enabled &&
                             !window.verifiedWalletAddress ? 'inline-flex' : 'none';
                     }
-                    axonosConfig.persistent_storage_enabled = !cfg || cfg.persistent_storage_enabled !== false;
-                    axonosConfig.persistent_storage_gb_hour_cost_minutes = (cfg && (cfg.persistent_storage_gb_hour_cost_minutes != null)) ? parseFloat(cfg.persistent_storage_gb_hour_cost_minutes) : 0.05;
-                    if (isNaN(axonosConfig.persistent_storage_gb_hour_cost_minutes) || axonosConfig.persistent_storage_gb_hour_cost_minutes < 0) {
-                        axonosConfig.persistent_storage_gb_hour_cost_minutes = 0.05;
-                    }
-                    axonosConfig.persistent_storage_min_balance_limit_minutes = (cfg && (cfg.persistent_storage_min_balance_limit_minutes != null)) ? parseFloat(cfg.persistent_storage_min_balance_limit_minutes) : -1440.0;
-                    if (isNaN(axonosConfig.persistent_storage_min_balance_limit_minutes) || axonosConfig.persistent_storage_min_balance_limit_minutes > 0) {
-                        axonosConfig.persistent_storage_min_balance_limit_minutes = -1440.0;
-                    }
-                    axonosUpdateStorageHint();
+                    axonosApplyStorageConfig(cfg);
                     axonosUpdateProfileBurnHint();
                     // Row/panel visibility is owned by the rail toggle. Re-apply it
                     // now that config (which rails are enabled) is known. If no rail
@@ -12920,7 +12937,7 @@ Copyright (C) 2019 The noVNC Authors
             // The verify response already contains the balance. Paint it immediately
             // instead of waiting for the background wallet-status refresh.
             if (data && data.remaining_minutes != null) {
-                var credits = Math.round(data.remaining_minutes);
+                var credits = Math.round(data.remaining_minutes * 100) / 100;
                 var dashboardCredits = document.getElementById('axonos_dashboard_credits');
                 var headerCredits = document.querySelector('.axonos-header-credits-val');
                 if (dashboardCredits) dashboardCredits.textContent = String(credits);
@@ -13357,7 +13374,7 @@ Copyright (C) 2019 The noVNC Authors
                     if (!res || res.unavailable || res.ok !== true) return status;
                     const data = res.data || {};
                     if (typeof data.remaining_minutes !== 'number') return status;
-                    const creditsStr = String(Math.round(data.remaining_minutes));
+                    const creditsStr = String(Math.round(data.remaining_minutes * 100) / 100);
                     if (creditsValEl) creditsValEl.textContent = creditsStr;
                     axonosPaintSessionCardRemaining(data.remaining_minutes);
 
@@ -13635,6 +13652,8 @@ Copyright (C) 2019 The noVNC Authors
         }
 
         var axonosStorageExemptWallet = '';
+        var axonosStoragePolicyWallet = '';
+        var axonosStoragePolicyBalance = null;
         function axonosStorageIsExempt() {
             return !!axonosStorageExemptWallet &&
                 axonosStorageExemptWallet === axonosStorageWalletKey(window.verifiedWalletAddress);
@@ -13644,13 +13663,162 @@ Copyright (C) 2019 The noVNC Authors
         window.axonosSetStorageBilling = function (wallet, data) {
             var key = axonosStorageWalletKey(wallet);
             if (key && key !== axonosStorageWalletKey(window.verifiedWalletAddress)) return;
-            if (key && typeof data?.storage_billing_exempt !== 'boolean') return;
+            if (key && key === axonosStoragePolicyWallet && typeof data?.storage_billing_exempt !== 'boolean') return;
+            const policyWallet = typeof data?.storage_billing_exempt === 'boolean' ? key : '';
+            // Only debt changes the example. Avoid redrawing both panels on
+            // every telemetry heartbeat for a positive balance.
+            const balance = Number.isFinite(data?.remaining_minutes) ? Math.min(0, data.remaining_minutes) : null;
             var exempt = data?.storage_billing_exempt === true ? key : '';
-            if (axonosStorageExemptWallet === exempt) return;
+            var changed = axonosStorageExemptWallet !== exempt;
+            if (!changed && policyWallet === axonosStoragePolicyWallet && balance === axonosStoragePolicyBalance) return;
+            axonosStoragePolicyWallet = policyWallet;
+            axonosStoragePolicyBalance = balance;
             axonosStorageExemptWallet = exempt;
+            axonosRenderRetention();
+            if (!changed) return;
             axonosUpdateStorageHint();
             axonosUpdateStorageFloorUi();
         };
+
+        // The gate publishes the same signed credit limit the launcher compares
+        // against the balance. A missing limit is not a zero-credit limit.
+        function axonosApplyStorageConfig(cfg) {
+            if (!cfg || typeof cfg.persistent_storage_enabled !== 'boolean') return;
+            const limit = cfg.persistent_storage_min_balance_limit_minutes;
+            const rate = cfg.persistent_storage_gb_hour_cost_minutes;
+            axonosConfig.persistent_storage_enabled = cfg.persistent_storage_enabled;
+            axonosConfig.persistent_storage_min_balance_limit_minutes =
+                Number.isFinite(limit) && limit < 0 ? limit : null;
+            axonosConfig.persistent_storage_gb_hour_cost_minutes =
+                Number.isFinite(rate) && rate >= 0 ? rate : null;
+            axonosUpdateStorageHint();
+            axonosRenderRetention();
+            const slider = document.getElementById('axonos_wizard_storage_slider');
+            if (slider && !slider.disabled) axonosUpdateStorageSelectionCopy(Number(slider.value));
+        }
+
+        let axonosStorageRefreshPending = false;
+        async function axonosRefreshStorageConfig() {
+            if (axonosStorageRefreshPending || document.hidden || !window.verifiedWalletAddress ||
+                axonosGuestActive() || !['axonos_dashboard_container', 'axonos_wizard_container']
+                    .some(id => document.getElementById(id)?.getClientRects().length)) return;
+            axonosStorageRefreshPending = true;
+            try {
+                const cfg = await axonosPromiseWithTimeout(
+                    fetch('/api/config', { cache: 'no-store' }).then(r => r.ok ? r.json() : null),
+                    10000, 'Storage policy request timed out.'
+                );
+                if (cfg) axonosApplyStorageConfig(cfg);
+            } catch (_) {
+                // Retain the last published policy during temporary outages.
+            } finally {
+                axonosStorageRefreshPending = false;
+            }
+        }
+
+        function axonosStorageNumber(value) {
+            return value.toLocaleString('en-US', { maximumSignificantDigits: 12 });
+        }
+
+        function axonosStorageDuration(hours) {
+            function units(value, name) {
+                const rounded = Number(value.toPrecision(4));
+                return axonosStorageNumber(rounded) + ' ' + name + (rounded === 1 ? '' : 's');
+            }
+            if (hours < 1 / 60) return 'less than a minute';
+            if (hours < 1) return units(hours * 60, 'minute');
+            if (hours < 24) return units(hours, 'hour');
+            return units(hours / 24, 'day') + ' (' + units(hours, 'hour') + ')';
+        }
+
+        function axonosStorageWarning() {
+            const limit = axonosConfig.persistent_storage_min_balance_limit_minutes;
+            if (!Number.isFinite(limit) || limit >= 0) return 'The storage debt limit is currently unavailable.';
+            return 'If your balance falls below −' + axonosStorageNumber(-limit) +
+                (limit === -1 ? ' credit' : ' credits') +
+                ', AxonOS may permanently delete your saved files once all sessions have ended.';
+        }
+
+        function axonosUpdateRetentionEstimate(panel) {
+            const used = panel.querySelector('input').valueAsNumber;
+            const limit = axonosConfig.persistent_storage_min_balance_limit_minutes;
+            const rate = axonosConfig.persistent_storage_gb_hour_cost_minutes;
+            const summary = panel.querySelector('summary');
+            const estimate = panel.querySelector('[data-estimate]');
+            const start = axonosStoragePolicyBalance ?? 0;
+            const hours = used > 0 ? (start - limit) / (rate * used) : 0;
+            if (!Number.isFinite(used) || used < 0 || used > 500 || !Number.isFinite(hours)) {
+                summary.textContent = 'Estimate time to the debt limit';
+                estimate.textContent = 'Enter a storage amount from 0 to 500 GB.';
+                return;
+            }
+            if (used === 0) {
+                summary.textContent = 'Example with 0 GB used';
+                estimate.textContent = 'With no billable storage, storage charges alone cannot reach the limit.';
+                return;
+            }
+            const duration = axonosStorageDuration(hours);
+            const from = start < 0 ? '−' + axonosStorageNumber(-start) : 'zero';
+            const span = (hours < 1 / 60 ? '' : 'about ') + duration;
+            summary.textContent = 'Example at ' + axonosStorageNumber(used) +
+                ' GB used · ' + span + ' from ' + from + ' credits to the limit';
+            estimate.textContent = 'At this usage, storage costs ' + axonosStorageNumber(used * rate) +
+                (used * rate === 1 ? ' credit' : ' credits') + ' per hour. The estimate assumes constant usage and ' +
+                'no other balance changes. Actual deletion timing can vary.';
+        }
+
+        function axonosRenderRetention() {
+            const template = document.getElementById('axonos_retention_template');
+            if (!template) return;
+            const wallet = axonosStorageWalletKey(window.verifiedWalletAddress);
+            const limit = axonosConfig.persistent_storage_min_balance_limit_minutes;
+            const rate = axonosConfig.persistent_storage_gb_hour_cost_minutes;
+            const exempt = axonosStorageIsExempt();
+            if (axonosWizardReview?.data) axonosRenderWizardStorageNote();
+            for (const id of ['axonos_dashboard_retention', 'axonos_wizard_retention']) {
+                const panel = document.getElementById(id);
+                if (!panel) continue;
+                panel.hidden = !wallet || wallet !== axonosStoragePolicyWallet || axonosGuestActive() ||
+                    !axonosConfig.persistent_storage_enabled || (id === 'axonos_wizard_retention' &&
+                    (!axonosWizardReview?.data || axonosStorageWalletKey(axonosWizardReview.wallet) !== wallet));
+                if (panel.dataset.wallet !== wallet) {
+                    panel.replaceChildren();
+                    panel.dataset.wallet = wallet;
+                }
+                if (panel.hidden) continue;
+                if (!panel.firstElementChild) {
+                    panel.append(template.content.cloneNode(true));
+                    panel.querySelector('input').addEventListener('input', () => axonosUpdateRetentionEstimate(panel));
+                }
+                const atRisk = !exempt && limit < 0 && Number.isFinite(axonosStoragePolicyBalance) &&
+                    axonosStoragePolicyBalance <= limit;
+                const title = panel.querySelector('[data-title]');
+                title.textContent = atRisk ? 'Your saved files are at risk. Top up now.' : 'File retention';
+                title.style.color = atRisk ? '#ffad96' : '#f1f2f8';
+                const cost = panel.querySelector('[data-cost]');
+                const warning = panel.querySelector('[data-warning]');
+                warning.hidden = exempt;
+                warning.textContent = exempt ? '' : axonosStorageWarning();
+                if (exempt) {
+                    cost.textContent = 'This wallet is exempt from storage charges and automatic deletion for storage debt.';
+                } else if (rate === 0) {
+                    cost.textContent = 'Storage is free at the current rate.';
+                } else if (rate > 0) {
+                    cost.textContent = 'Storage costs ' + axonosStorageNumber(rate) +
+                        (rate === 1 ? ' credit' : ' credits') +
+                        ' per GB used per hour, even between sessions. Charges can continue after your balance reaches zero.';
+                } else {
+                    cost.textContent = 'The storage rate is currently unavailable.';
+                }
+                const calculator = panel.querySelector('[data-calculator]');
+                calculator.hidden = exempt || atRisk || !(rate > 0 && limit < 0);
+                if (!calculator.hidden) {
+                    panel.querySelector('[data-equivalent]').textContent = 'The debt limit equals ' +
+                        axonosStorageDuration(-limit / 60) + ' of compute at 1 credit per minute.';
+                    axonosUpdateRetentionEstimate(panel);
+                }
+            }
+        }
 
         function axonosUpdateStorageHint() {
             var hint = document.getElementById('axonos_session_storage_hint');
@@ -13660,12 +13828,10 @@ Copyright (C) 2019 The noVNC Authors
             } else if (axonosStorageIsExempt()) {
                 hint.textContent = 'Your home folder is saved between sessions. This wallet is exempt from storage charges. Compute credits still apply.';
             } else {
-                var limit = Math.abs(axonosConfig.persistent_storage_min_balance_limit_minutes);
-                var limitText = limit % 60 === 0 ? (limit / 60) + ' hours' : limit + ' minutes';
-                hint.textContent = 'Your home folder is saved between sessions. The standard storage rate is ' +
-                    axonosConfig.persistent_storage_gb_hour_cost_minutes +
-                    ' credits per used GB/hour. Storage charges can accrue as debt when your balance runs out.' +
-                    ' If automatic cleanup is enabled, debt exceeding ' + limitText + ' of credit can lead to volume deletion.';
+                const rate = axonosConfig.persistent_storage_gb_hour_cost_minutes;
+                hint.textContent = 'Your home folder is saved between sessions. ' +
+                    (rate > 0 ? 'Storage costs ' + rate + ' credits per GB used per hour. ' : '') +
+                    axonosStorageWarning();
             }
             hint.textContent += ' Active sessions consume compute credits. Top up within two hours of running out to keep your session alive.';
         }
@@ -13703,10 +13869,19 @@ Copyright (C) 2019 The noVNC Authors
         function axonosUpdateStorageSelectionCopy(storageGb) {
             var desc = document.getElementById('axonos_wizard_storage_desc');
             if (!desc) return;
-            var billingCopy = axonosStorageIsExempt()
-                ? ' This wallet is exempt from storage charges. Compute credits still apply.'
-                : ' Billing is based on data actually stored, at ' + axonosConfig.persistent_storage_gb_hour_cost_minutes +
-                    ' credits per used GB/hour. Any unused selected capacity is not billed.';
+            const rate = axonosConfig.persistent_storage_gb_hour_cost_minutes;
+            let billingCopy = '';
+            if (!axonosConfig.persistent_storage_enabled) {
+                desc.textContent = 'This session is temporary. Files and changes are lost when the session ends.';
+                return;
+            }
+            if (axonosStorageIsExempt()) {
+                billingCopy = ' This wallet is exempt from storage charges. Compute credits still apply.';
+            } else if (Number.isFinite(rate)) {
+                billingCopy = ' Billing is based on data actually stored, at ' + rate +
+                    ' credits per used GB/hour. Any unused selected capacity is not billed. ' +
+                    axonosStorageWarning();
+            }
             if (!axonosWizardStorageFloorResolved) {
                 desc.textContent = 'Checking this wallet\'s existing persistent-volume capacity before launch.' + billingCopy;
                 return;
@@ -14400,8 +14575,16 @@ Copyright (C) 2019 The noVNC Authors
             axonosRenderWizardCredits(review);
         }
 
+        function axonosRenderWizardStorageNote() {
+            const storage = document.getElementById('axonos_wizard_storage_note');
+            storage.hidden = !axonosConfig.persistent_storage_enabled || axonosStorageIsExempt() ||
+                axonosConfig.persistent_storage_gb_hour_cost_minutes === 0;
+            storage.textContent = 'This estimate excludes storage. Saved files use the same credits. Unused space is free.';
+        }
+
         function axonosRenderWizardCredits(review) {
             const data = review.data;
+            axonosRenderRetention();
             const available = document.getElementById('axonos_wizard_available');
             const note = document.getElementById('axonos_wizard_credit_note');
             const details = document.getElementById('axonos_wizard_runtime_details');
@@ -14447,18 +14630,6 @@ Copyright (C) 2019 The noVNC Authors
                 document.getElementById('axonos_wizard_compute_rate').textContent =
                     totalRate + (totalRate === 1 ? ' credit' : ' credits') + ' per minute';
 
-                const storage = document.getElementById('axonos_wizard_storage_note');
-                const storageRate = axonosConfig.persistent_storage_gb_hour_cost_minutes;
-                storage.hidden = !axonosConfig.persistent_storage_enabled;
-                if (data.storage_billing_exempt) {
-                    storage.textContent = 'This wallet is exempt from storage charges.';
-                } else if (storageRate === 0) {
-                    storage.textContent = 'Storage is free at the current rate.';
-                } else {
-                    storage.textContent = 'This estimate excludes storage. Each GB you use costs ' +
-                        storageRate + (storageRate === 1 ? ' credit' : ' credits') +
-                        ' per hour from the same balance, even between sessions. Unused space is free.';
-                }
                 details.hidden = false;
                 label.textContent = ssh ? 'Launch Direct SSH Session' : 'Launch GPU Desktop';
                 return;
@@ -15411,6 +15582,8 @@ Copyright (C) 2019 The noVNC Authors
             });
         }
         setInterval(axonosAuthKeepAliveTick, AXONOS_AUTH_KEEPALIVE_INTERVAL_MS);
+        setInterval(axonosRefreshStorageConfig, 60000);
+        document.addEventListener('visibilitychange', axonosRefreshStorageConfig);
         document.addEventListener('visibilitychange', function () {
             if (document.visibilityState === 'visible') axonosAuthKeepAliveTick();
         });
